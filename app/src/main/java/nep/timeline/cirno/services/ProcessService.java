@@ -56,6 +56,10 @@ public class ProcessService {
         if (scheduleFreeze)
             FreezerHandler.sendFreezeMessage(appRecord, 15_000);
 
+        // 新应用上线: 若开启了「收到推送时解冻」, 让 ReKernel-X 开始监控这个 UID 的入站网络包
+        // (增量调用, 没连上 / 不需要时是空操作).
+        RekernelXService.onAppUidChanged(appRecord.getUid());
+
         return processRecord;
     }
 

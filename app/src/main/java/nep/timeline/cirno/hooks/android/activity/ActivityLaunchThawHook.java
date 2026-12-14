@@ -45,7 +45,7 @@ public class ActivityLaunchThawHook {
             for (Method method : clazz.getDeclaredMethods()) {
                 String name = method.getName();
                 if (name.startsWith("startActivity") && hasIntentParameter(method)) {
-                    CakeHooker.hookBefore(method, callback -> handleLaunch(callback.getArgs()));
+                    CakeHooker.hookBefore(method, callback -> handleLaunch(callback.getArgs(), method));
                     launchCount++;
                 } else if (name.startsWith("startActivityFromRecents") && hasFirstIntParameter(method)) {
                     // 从「最近任务」点回一个已有任务: 这条路径没有 Intent 参数, 上面那个分支
@@ -145,7 +145,7 @@ public class ActivityLaunchThawHook {
         return null;
     }
 
-    private static void handleLaunch(Object[] args) {
+    private static void handleLaunch(Object[] args, Method method) {
         try {
             Intent intent = null;
             for (Object arg : args) {
@@ -156,7 +156,7 @@ public class ActivityLaunchThawHook {
             }
             String packageName = resolvePackage(intent);
             if (packageName != null && !packageName.isEmpty())
-                FreezerService.temporaryUnfreezeIfFrozenByPackage(packageName, "启动 Activity", 15_000);
+                FreezerService.temporaryUnfreezeIfFrozenByPackage(packageName, userIdFromArgs(args, method), "启动 Activity", 15_000);
         } catch (Throwable ignored) {
             // 绝对不能把异常抛回 system_server.
         }
@@ -207,5 +207,42 @@ public class ActivityLaunchThawHook {
                 || Intent.ACTION_OPEN_DOCUMENT_TREE.equals(action)
                 || Intent.ACTION_CREATE_DOCUMENT.equals(action)
                 || Intent.ACTION_PICK.equals(action);
+    }
+
+    /**
+     * 从 startActivity* 的参数里取 userId (拿不到返回 -1, 调用方按包名兜底).
+     *
+     * <p>签名核对 (AOSP 16 dexdump):
+     * <ul>
+     *     <li>{@code startActivityAsUser(..., Bundle, int userId)} / {@code (..., Bundle,
+     *         int userId, boolean)}: 最后/倒数第二个 int 是 userId;</li>
+     *     <li>{@code startActivity(IApplicationThread, String, String, Intent, String,
+     *         IBinder, String, int, int, ProfilerInfo, Bundle)}: 没有 userId 参数 (内部用
+     *         UserHandle.getCallingUserId()), 拿不到就返回 -1, 让调用方按包名兜底 ——
+     *         最终命中用户判断在 {@link ActivityResumeThawHook} 里按 ActivityRecord.userId
+     *         精确解冻.</li>
+     * </ul>
+     */
+    private static int userIdFromArgs(Object[] args, Method method) {
+        try {
+            if (args == null || method == null || args.length == 0)
+                return -1;
+            Class<?>[] types = method.getParameterTypes();
+            if (types.length != args.length)
+                return -1;
+            // startActivityAsUser 系列: 末尾 int userId 或 (int userId, boolean).
+            int last = types.length - 1;
+            if (types[last] == int.class && args[last] instanceof Integer) {
+                int v = (Integer) args[last];
+                if (v >= 0) return v;
+            }
+            if (types.length >= 2 && types[last] == boolean.class
+                    && types[last - 1] == int.class && args[last - 1] instanceof Integer) {
+                int v = (Integer) args[last - 1];
+                if (v >= 0) return v;
+            }
+        } catch (Throwable ignored) {
+        }
+        return -1;
     }
 }

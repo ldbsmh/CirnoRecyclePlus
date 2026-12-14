@@ -26,7 +26,13 @@ public class AppConfigs {
         if (settings == null || settings.whiteApps == null || pkg == null)
             return false;
 
-        return settings.whiteApps.contains(pkg + "#" + userId);
+        // 支持两种写法: `包名#userId` (推荐, 精确到用户) 或裸 `包名` (对所有用户生效).
+        // 和 extraProtectedApps / extraFreezeAllowedApps 的键格式保持一致.
+        // 另外 `#!包名#userId` 是对裸包名的「单用户排除」(在面板里给某个用户关掉白名单时写入).
+        if (settings.whiteApps.contains("#!" + pkg + "#" + userId))
+            return false;
+        return settings.whiteApps.contains(pkg + "#" + userId)
+                || settings.whiteApps.contains(pkg);
     }
 
     /**
@@ -40,7 +46,10 @@ public class AppConfigs {
         if (settings == null || settings.appOptions == null || pkg == null)
             return DEFAULT_OPTIONS;
 
+        // 精确的 `包名#userId` 优先; 没有时再看裸 `包名` 的统一配置 (对所有用户生效).
         AppOptions options = settings.appOptions.get(key(pkg, userId));
+        if (options == null)
+            options = settings.appOptions.get(pkg);
         if (options == null)
             return DEFAULT_OPTIONS;
 

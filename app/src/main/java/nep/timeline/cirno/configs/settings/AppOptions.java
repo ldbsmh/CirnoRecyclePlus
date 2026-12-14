@@ -96,6 +96,20 @@ public class AppOptions {
     public boolean wakeOnPush = true;
 
     /**
+     * 是否允许 ReKernel-X 内核网络包唤醒 (实验性, 默认关闭).
+     *
+     * <p>开启后, 该应用被冻结时只要 ReKernel-X 内核模块报告「该 UID 收到入站网络包」,
+     * 就会像收到推送广播一样解冻 15 秒 (5 秒节流). 需要同时打开 {@link #wakeOnPush}.
+     *
+     * <p>为什么默认关闭: 内核 Network 事件是**任何**入站包 (包括 0 字节的 TCP ACK / 心跳),
+     * 不是真正的推送; 默认开会让所有被冻结应用几乎永远冻不住. 只给确实需要「没有 FCM /
+     * 厂商推送、只能靠长连接收消息」的应用单独打开.
+     *
+     * <p>同时必须有 ReKernel-X 内核模块并连接成功; 没连上时此字段无效.
+     */
+    public boolean wakeOnKernelNet = false;
+
+    /**
      * Google 服务专用: 是否允许冻结这个应用.
      *
      * <p>GMS / GSF / Play 商店等默认受保护, 防止冻结后 FCM 推送收不到; 不使用 FCM

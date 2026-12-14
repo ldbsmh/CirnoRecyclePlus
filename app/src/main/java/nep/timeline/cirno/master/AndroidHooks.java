@@ -46,9 +46,11 @@ import nep.timeline.cirno.hooks.android.window.WindowAppOpStateInitHook;
 import nep.timeline.cirno.hooks.android.window.WindowAppOpVisibilityHook;
 import nep.timeline.cirno.hooks.android.window.WindowRemoveHook;
 import nep.timeline.cirno.hooks.android.window.WindowViewVisibilityHook;
+import nep.timeline.cirno.log.Log;
 import nep.timeline.cirno.memory.MemoryService;
 import nep.timeline.cirno.runtime.RuntimeStateService;
 import nep.timeline.cirno.services.BinderService;
+import nep.timeline.cirno.services.RekernelXService;
 
 public class AndroidHooks {
     public static void start(ClassLoader classLoader) {
@@ -127,8 +129,25 @@ public class AndroidHooks {
         new WindowRemoveHook(classLoader);
         // Intent
         new PendingIntentHook(classLoader);
-        // ReKernel
-        BinderService.start(classLoader);
+        // ReKernel-X (Generic Netlink rekernel_x2), 新的主通道.
+        RekernelXService.start();
+        // 旧 ReKernel 文本协议作为回退: 等 ReKernel-X 连接结果出来, 失败才启旧通道.
+        // 两个通道只能开一个: 同时在线会重复解冻.
+        Thread fallback = new Thread(() -> {
+            // 60 秒内连上就不再启用旧通道 (开机时 system_server 可能还没起完, connect 可能慢).
+            for (int i = 0; i < 600 && !RekernelXService.isConnected(); i++) {
+                try {
+                    Thread.sleep(100);
+                } catch (InterruptedException ignored) {
+                    return;
+                }
+            }
+            if (!RekernelXService.isConnected()) {
+                Log.i("RekernelX 未连接, 回退到旧 ReKernel 通道");
+                BinderService.start(classLoader);
+            }
+        }, "RekernelX-Fallback");
+        fallback.start();
         // Memory
         MemoryService.start();
         // Runtime state (冻结状态显示 / 手动进程冻结通道)

@@ -171,6 +171,11 @@ fun HomeScreen(
 
         Spacer(modifier = Modifier.height(12.dp))
 
+        // 2.6 ReKernel-X 内核通道: 连上了才说明内核模块加载成功、网络包唤醒可用.
+        RekernelXStatusCard(runtime)
+
+        Spacer(modifier = Modifier.height(12.dp))
+
         // 2.5 LSPosed 框架检测: 框架是否安装 / 模块是否启用 / system_server 是否已注入.
         FrameworkCheckCard(
             rootOk = rootOk,
@@ -297,6 +302,71 @@ private data class FrameworkStatus(
     val moduleEnabled: Boolean = false,
     val checked: Boolean = false,
 )
+
+/**
+ * ReKernel-X 内核通道状态卡片.
+ *
+ * <p>数据来自 system_server 写的 RuntimeState.json: `rekernelXConnected` 表示 rekernel_x2
+ * Generic Netlink 是否已连接 (内核模块是否加载成功), `rekernelXMonitoredUids` 是当前
+ * 开启「ReKernel-X 网络包唤醒」且被注册监控的 UID 数.
+ */
+@Composable
+private fun RekernelXStatusCard(runtime: RuntimeState?) {
+    val connected = runtime?.rekernelXConnected == true
+    val monitored = runtime?.rekernelXMonitoredUids ?: 0
+    val color = if (connected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+    val text = when {
+        runtime == null -> "等待模块加载"
+        connected -> "已连接"
+        else -> "未连接"
+    }
+    val hint = when {
+        runtime == null -> "需要模块在 system_server 中运行"
+        connected -> "Generic Netlink rekernel_x2 · 网络监控 UID " + monitored + " 个"
+        else -> "未检测到 ReKernel-X 内核模块，或内核不支持；Binder 解冻回退到旧 ReKernel 通道"
+    }
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.large,
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        ),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(10.dp)
+                    .background(color, CircleShape)
+            )
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "ReKernel-X 内核通道",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = hint,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Spacer(modifier = Modifier.width(12.dp))
+            Text(
+                text = text,
+                style = MaterialTheme.typography.bodyMedium,
+                color = color,
+            )
+        }
+    }
+}
 
 /**
  * LSPosed 框架 / 模块启用 / system_server 注入状态.

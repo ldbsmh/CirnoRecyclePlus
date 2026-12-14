@@ -228,15 +228,12 @@ fun AppSettingsContent(
         if (new == old)
             return
         optionsUi = new
-        AppOptionsStore.update(
-            packageName = packageName,
-            userId = userId,
-            block = { options -> new.applyTo(options) },
-            onResult = { ok ->
-                if (!ok)
-                    toast("保存失败: 请检查 root 权限或查看日志")
-            }
-        )
+        // 写入队列持有的是「只有这一个字段变了」的差量: 不能用整个 new 快照覆盖,
+        // 否则用户连点多个开关时, 前一个写入任务会把后面刚点到的新状态用旧值覆盖回去.
+        AppOptionsStore.updateField(packageName, userId, new, old) { ok ->
+            if (!ok)
+                toast("保存失败: 请检查 root 权限或查看日志")
+        }
     }
 
     /**
@@ -616,6 +613,12 @@ fun AppSettingsContent(
                 subtitle = "收到 FCM / 厂商推送广播时先解冻这个应用 15 秒处理消息，之后再冻结",
                 checked = current.wakeOnPush,
                 onCheckedChange = { value -> update { it.copy(wakeOnPush = value) } }
+            )
+            AppSwitchRow(
+                title = "ReKernel-X 网络包唤醒（实验）",
+                subtitle = "需要同时打开「收到推送时解冻」和 ReKernel-X 内核模块。开启后该应用被冻结时，只要收到入站网络包（含心跳 / ACK）就解冻 15 秒；默认关，只给确实靠长连接收消息的应用开",
+                checked = current.wakeOnKernelNet,
+                onCheckedChange = { value -> update { it.copy(wakeOnKernelNet = value) } }
             )
             AppSwitchRow(
                 title = "白名单",

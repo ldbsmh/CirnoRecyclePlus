@@ -1514,7 +1514,7 @@ public final class CakeReflection {
 
         HashMap<String, Object> objectFields;
         synchronized (additionalFields) {
-            objectFields = additionalFields.computeIfAbsent(obj, _ -> new HashMap<>());
+            objectFields = additionalFields.computeIfAbsent(obj, ignored -> new HashMap<>());
         }
 
         synchronized (objectFields) {

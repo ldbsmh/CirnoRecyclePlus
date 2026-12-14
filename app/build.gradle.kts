@@ -67,6 +67,9 @@ configure<ApplicationExtension> {
 
 dependencies {
     implementation(libs.gson)
+    // ReKernel-X 用户态客户端 (Generic Netlink rekernel_x2), 本地 AAR.
+    // 见 https://github.com/ldbsmh/ReKernel-X/releases
+    implementation(files("libs/rekernel_x-1.6.aar"))
     implementation(libs.commons.io)
     compileOnly(libs.api)
     implementation(libs.service)

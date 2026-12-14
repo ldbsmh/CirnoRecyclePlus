@@ -53,7 +53,7 @@ public class BroadcastDeliveryHook extends MethodHook {
                         if (PushUtils.isPushAction(intent.getAction())) {
                             String packageName = PushUtils.packageOf(intent);
                             if (packageName != null)
-                                FreezerService.temporaryUnfreezeIfNeedByPackage(packageName, "MESSAGE PUSH", PushUtils.PUSH_HOLD_MS);
+                                FreezerService.temporaryUnfreezeIfNeedByPackage(packageName, PushUtils.userIdOfBroadcastRecord(record), "MESSAGE PUSH", PushUtils.PUSH_HOLD_MS);
                             return;
                         }
                     }

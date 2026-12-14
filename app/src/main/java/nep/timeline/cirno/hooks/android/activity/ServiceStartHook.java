@@ -46,7 +46,7 @@ public class ServiceStartHook {
                 if (!hasIntentParameter(method))
                     continue;
 
-                CakeHooker.hookBefore(method, callback -> handle(callback.getArgs()));
+                CakeHooker.hookBefore(method, callback -> handle(callback.getArgs(), method));
                 count++;
             }
 
@@ -68,7 +68,7 @@ public class ServiceStartHook {
         return false;
     }
 
-    private static void handle(Object[] args) {
+    private static void handle(Object[] args, Method method) {
         try {
             Intent intent = null;
             for (Object arg : args) {
@@ -85,9 +85,49 @@ public class ServiceStartHook {
             if (packageName == null || packageName.isEmpty())
                 return;
 
-            FreezerService.temporaryUnfreezeIfFrozenByPackage(packageName, "启动服务", SERVICE_WAKE_HOLD_MS);
+            FreezerService.temporaryUnfreezeIfFrozenByPackage(packageName, userIdFromArgs(args, method), "启动服务", SERVICE_WAKE_HOLD_MS);
         } catch (Throwable ignored) {
             // Hook 回调里的异常绝对不能抛回 system_server: 那会导致系统进程直接崩溃.
         }
+    }
+
+    /**
+     * 从 startService / bindService 的参数里取 userId (拿不到返回 -1, 调用方按包名兜底).
+     *
+     * <p>签名核对 (AOSP 16 dexdump):
+     * <ul>
+     *     <li>{@code bindServiceInstance(..., String callingFeatureId, int userId)}: 最后一个参数;</li>
+     *     <li>{@code startService(IApplicationThread, Intent, String, boolean, String, String,
+     *         int userId, boolean, int, String, String)}: 从 0 数是第 7 个参数, 前面是
+     *         String, String, int, boolean, int 的连续片段, 其中那个 int 就是 userId.</li>
+     * </ul>
+     * 用 {@code method.getParameterTypes()} 确认后才取, 签名不符时返回 -1.
+     */
+    private static int userIdFromArgs(Object[] args, Method method) {
+        try {
+            if (args == null || method == null || args.length == 0)
+                return -1;
+            Class<?>[] types = method.getParameterTypes();
+            if (types.length != args.length)
+                return -1;
+            int last = types.length - 1;
+            // bindServiceInstance: 最后一个参数是 int userId.
+            if (types[last] == int.class && args[last] instanceof Integer) {
+                int v = (Integer) args[last];
+                if (v >= 0) return v;
+            }
+            // startService: String, String, int, boolean, int — 第 3 个参数是 userId.
+            for (int i = 0; i + 4 < types.length; i++) {
+                if (types[i] == String.class && types[i + 1] == String.class
+                        && types[i + 2] == int.class && types[i + 3] == boolean.class
+                        && types[i + 4] == int.class
+                        && args[i + 2] instanceof Integer) {
+                    int v = (Integer) args[i + 2];
+                    if (v >= 0) return v;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return -1;
     }
 }

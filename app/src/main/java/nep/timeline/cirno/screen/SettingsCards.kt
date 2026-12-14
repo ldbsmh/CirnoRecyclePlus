@@ -270,6 +270,16 @@ fun GeneralSettingsCard(
             onCheckedChange = { AppPrefs.updateShowInactiveProcesses(it) }
         )
 
+        // 其它安卓用户 (工作资料 / 双开 / 访客) 里安装的应用: 同一包名在不同用户下是
+        // 独立的 AppRecord 和配置 (key 为 包名#userId), 列表里以 `11#包名` 区分.
+        SettingsSwitchRow(
+            title = "显示其它用户的应用",
+            subtitle = "列出工作资料 / 双开 / 访客等其它安卓用户里安装的应用（以 `11#包名` 后缀区分，" +
+                "每个用户独立配置）。关闭后只列出当前用户的应用。",
+            checked = AppPrefs.showOtherUsers,
+            onCheckedChange = { AppPrefs.updateShowOtherUsers(it) }
+        )
+
         var showSystemConfirm by remember { mutableStateOf(false) }
         SettingsSwitchRow(
             title = "显示系统软件（高危）",

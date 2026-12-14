@@ -22,6 +22,7 @@ import nep.timeline.cirno.log.Log;
 import nep.timeline.cirno.memory.CgroupMemory;
 import nep.timeline.cirno.services.AppService;
 import nep.timeline.cirno.services.FreezerService;
+import nep.timeline.cirno.services.RekernelXService;
 import nep.timeline.cirno.services.NetworkSpeedMonitor;
 import nep.timeline.cirno.threads.Handlers;
 import nep.timeline.cirno.utils.ProcessStat;
@@ -254,6 +255,8 @@ public final class RuntimeStateService {
         state.lastActionSeq = lastExecutedSeq;
         state.lastActionMessage = lastActionMessage;
         state.lastActionAtMs = lastActionAtMs;
+        state.rekernelXConnected = RekernelXService.isConnected();
+        state.rekernelXMonitoredUids = RekernelXService.monitoredUidCount();
 
         List<AppRecord> records = AppService.getAll();
         if (records == null)

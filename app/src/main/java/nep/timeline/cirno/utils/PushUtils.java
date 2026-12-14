@@ -68,4 +68,61 @@ public final class PushUtils {
             return component.getPackageName();
         return intent.getPackage();
     }
+
+    /**
+     * 从广播记录里尽量解析目标用户 ID; 拿不到返回 -1 (调用方退回按包名处理).
+     *
+     * <p>AOSP 的 BroadcastRecord 没有公开的 userId 字段, 不同版本字段名也不一样;
+     * 这里按常见候选依次尝试: 整数 `userId`/`mUserId`, 或带 `userId` 的 UserHandle 对象.
+     * 任何一步失败都返回 -1, 不影响推送解冻的兜底路径.
+     *
+     * <p>只用 java.lang.reflect, 不依赖 Android 类 / CakeReflection, 纯 JVM 单测也能加载.
+     */
+    public static int userIdOfBroadcastRecord(Object record) {
+        if (record == null)
+            return -1;
+        for (String field : new String[]{"userId", "mUserId"}) {
+            int value = tryIntField(record, field);
+            if (value >= 0)
+                return value;
+        }
+        for (String field : new String[]{"user", "mUser"}) {
+            try {
+                Object handle = tryGetField(record, field);
+                if (handle != null) {
+                    java.lang.reflect.Method id = handle.getClass().getMethod("getIdentifier");
+                    Object result = id.invoke(handle);
+                    if (result instanceof Integer && (Integer) result >= 0)
+                        return (Integer) result;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return -1;
+    }
+
+    private static int tryIntField(Object obj, String field) {
+        try {
+            Object value = tryGetField(obj, field);
+            return value instanceof Integer ? (Integer) value : -1;
+        } catch (Throwable ignored) {
+            return -1;
+        }
+    }
+
+    private static Object tryGetField(Object obj, String field) {
+        Class<?> type = obj.getClass();
+        while (type != null) {
+            try {
+                java.lang.reflect.Field f = type.getDeclaredField(field);
+                f.setAccessible(true);
+                return f.get(obj);
+            } catch (NoSuchFieldException ignored) {
+                type = type.getSuperclass();
+            } catch (Throwable ignored) {
+                return null;
+            }
+        }
+        return null;
+    }
 }

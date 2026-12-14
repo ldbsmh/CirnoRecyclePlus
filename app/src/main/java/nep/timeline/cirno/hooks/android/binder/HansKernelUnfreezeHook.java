@@ -2,7 +2,7 @@ package nep.timeline.cirno.hooks.android.binder;
 
 import nep.timeline.cirno.framework.MethodHook;
 import nep.timeline.cirno.reflect.CakeHooker;
-import nep.timeline.cirno.services.BinderService;
+import nep.timeline.cirno.services.RekernelXService;
 import nep.timeline.cirno.services.FreezerService;
 import nep.timeline.cirno.utils.SystemChecker;
 
@@ -31,7 +31,7 @@ public class HansKernelUnfreezeHook extends MethodHook {
         return new CakeHooker.Callback() {
             @Override
             public void call(CakeHooker.BeforeHookCallback callback) {
-                if (BinderService.received) {
+                if (RekernelXService.isConnected()) {
                     unhook();
                     return;
                 }

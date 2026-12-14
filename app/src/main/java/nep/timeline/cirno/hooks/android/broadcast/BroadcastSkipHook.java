@@ -92,7 +92,7 @@ public class BroadcastSkipHook {
             if (PushUtils.isPushAction(action)) {
                 String packageName = PushUtils.packageOf(intent);
                 if (packageName != null)
-                    FreezerService.temporaryUnfreezeIfNeedByPackage(packageName, "MESSAGE PUSH", PushUtils.PUSH_HOLD_MS);
+                    FreezerService.temporaryUnfreezeIfNeedByPackage(packageName, userIdOf(record), "MESSAGE PUSH", PushUtils.PUSH_HOLD_MS);
 
                 if (callback.result != null) {
                     Log.d("放行推送广播: " + packageName + " (系统原跳过原因: " + callback.result + ")");
@@ -124,5 +124,13 @@ public class BroadcastSkipHook {
         } catch (Throwable ignored) {
             // Hook 回调里的异常绝对不能抛回 system_server.
         }
+    }
+
+    /**
+     * 广播记录对应的用户 ID; 拿不到返回 -1 → 按包名解冻该包所有用户 (兜底).
+     * 多用户 (分身 / 工作资料) 时同一包名有两个 AppRecord, 只有拿到 userId 才能只解冻目标用户.
+     */
+    private static int userIdOf(Object record) {
+        return PushUtils.userIdOfBroadcastRecord(record);
     }
 }

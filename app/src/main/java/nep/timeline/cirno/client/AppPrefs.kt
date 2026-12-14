@@ -35,6 +35,7 @@ object AppPrefs {
     private const val KEY_BG_HASH = "background_image_sha256"
     private const val KEY_LAST_ANNOUNCEMENT = "last_announcement_id"
     private const val KEY_LAST_ANNOUNCEMENT_CHECK = "last_announcement_check"
+    private const val KEY_SHOW_OTHER_USERS = "show_other_users"
 
     /** 默认主题色: 雪蓝 (和图标里的冰蓝色接近). */
     const val DEFAULT_SEED = 0xFF4A90D9.toInt()
@@ -72,6 +73,15 @@ object AppPrefs {
      * 单独打开「允许冻结此系统应用」才会生效; SystemUI / Settings / providers 等关键包永远硬保护.
      */
     var showSystemApps by mutableStateOf(false)
+        private set
+
+    /**
+     * 软件列表是否也列出其它安卓用户（工作资料 / 双开 / 访客等）里安装的应用.
+     *
+     * <p>默认开启. 同一包名在不同用户下是独立的进程和配置（key 为 包名#userId）,
+     * 列表里会以 `11#com.example` 这样的后缀区分; 关闭后只列当前用户的包.
+     */
+    var showOtherUsers by mutableStateOf(true)
         private set
 
     /** 是否显示自定义背景 (图片 / 内置渐变). */
@@ -118,6 +128,7 @@ object AppPrefs {
         sortBackgroundFirst = p.getBoolean(KEY_BACKGROUND_FIRST, true)
         showInactiveProcesses = p.getBoolean(KEY_SHOW_INACTIVE_PROCESSES, true)
         showSystemApps = p.getBoolean(KEY_SHOW_SYSTEM_APPS, false)
+        showOtherUsers = p.getBoolean(KEY_SHOW_OTHER_USERS, true)
         backgroundEnabled = p.getBoolean(KEY_BG_ENABLED, false)
         backgroundAlpha = p.getFloat(KEY_BG_ALPHA, 0.55f).coerceIn(0.05f, 1f)
         backgroundDim = p.getFloat(KEY_BG_DIM, 0.20f).coerceIn(0f, 0.8f)
@@ -191,6 +202,13 @@ object AppPrefs {
             return
         showSystemApps = enabled
         edit { it.putBoolean(KEY_SHOW_SYSTEM_APPS, enabled) }
+    }
+
+    fun updateShowOtherUsers(enabled: Boolean) {
+        if (showOtherUsers == enabled)
+            return
+        showOtherUsers = enabled
+        edit { it.putBoolean(KEY_SHOW_OTHER_USERS, enabled) }
     }
 
     fun updateBackgroundEnabled(enabled: Boolean) {

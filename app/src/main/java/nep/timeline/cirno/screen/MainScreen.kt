@@ -147,6 +147,43 @@ private data class AppDetailTarget(
 
 private fun runtimeKey(packageName: String, userId: Int): String = packageName + "#" + userId
 
+/**
+ * 列表中的一个条目: 同一个包在不同安卓用户 (主用户 / 工作资料 / 双开) 下各是一条,
+ * 用 (appInfo, userId) 区分; 配置 key 是包名#userId.
+ */
+private data class AppEntry(
+    val appInfo: ApplicationInfo,
+    val userId: Int,
+) {
+    val packageName: String get() = appInfo.packageName
+}
+
+/** 把 pm list packages 的输出解析成包名集合 (每行 "package:xxx"). */
+private fun parsePmPackages(out: List<String>): Set<String> {
+    val result = LinkedHashSet<String>()
+    for (line in out) {
+        val trimmed = line.trim()
+        if (trimmed.startsWith("package:")) {
+            val name = trimmed.substring("package:".length)
+            if (name.isNotEmpty()) result.add(name)
+        }
+    }
+    return result
+}
+
+/** 解析 `pm list users` 输出, 返回 [userId to 名字] (名字取 UserInfo{11:DualApps:...} 中间那段). */
+private fun parsePmUsers(out: List<String>): List<Pair<Int, String>> {
+    val result = ArrayList<Pair<Int, String>>()
+    val regex = Regex("""UserInfo\{(\d+):([^:}]*):""")
+    for (line in out) {
+        val m = regex.find(line) ?: continue
+        val id = m.groupValues[1].toIntOrNull() ?: continue
+        result.add(id to m.groupValues[2])
+    }
+    return result
+}
+
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun MainScreen() {
@@ -159,30 +196,81 @@ fun MainScreen() {
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
 
-    fun getInstalledApps(context: Context): List<ApplicationInfo> {
+    /**
+     * 读取「当前用户 + 其它安卓用户 (工作资料 / 双开 / 访客)」里安装的应用.
+     *
+     * <p>当前用户直接走 PackageManager (有完整 ApplicationInfo / 图标 / label); 其它用户
+     * 公开 API 拿不到列表 (getInstalledApplicationsAsUser 是隐藏 API, 普通 app 不能调),
+     * 所以用 root shell 的 `pm list packages --user <id>` 拿包名, 再用
+     * `PackageManager.getApplicationInfo(pkg, ...)` 拿主用户下同名的 ApplicationInfo 复用
+     * 图标和 label. 同一包在别的用户里可能是另一个版本 (较少见), 图标/名字一样, 配置按
+     * 包名#userId 独立保存, 不影响功能.
+     */
+    suspend fun getInstalledApps(context: Context, hasRoot: Boolean): List<AppEntry> {
         val pm = context.packageManager
         // 「显示系统软件」打开时列出全部已安装的包 (SystemUI / 设置 / 桌面 / 相册 / 超级小爱…),
         // 一个都不藏: 关键组件只是显示出来, 冻结仍然被硬保护名单挡住.
         // 关着的时候只列用户应用, Google 全家桶例外 (需要在面板里单独放行后才会冻结).
         val showSystemApps = AppPrefs.showSystemApps
+        val showOtherUsers = AppPrefs.showOtherUsers
         // 列表不需要每个应用的 meta-data；传 0 可以少解析一遍 manifest，启动更快.
-        return pm.getInstalledApplications(0).filter {
-            if (showSystemApps)
-                return@filter true
-            CommonConstants.isGoogleFamily(it.packageName) || !PKGUtils.isSystemApp(it)
+        val primary = pm.getInstalledApplications(0)
+        fun visible(info: ApplicationInfo): Boolean =
+            showSystemApps || CommonConstants.isGoogleFamily(info.packageName) || !PKGUtils.isSystemApp(info)
+
+        val result = ArrayList<AppEntry>()
+        val seen = HashSet<String>()
+        for (info in primary) {
+            if (!visible(info)) continue
+            val uid = info.uid
+            val userId = PKGUtils.getUserId(uid)
+            val key = info.packageName + "#" + userId
+            if (seen.add(key)) result.add(AppEntry(info, userId))
         }
+        if (!showOtherUsers || !hasRoot)
+            return result
+
+        // 其它用户: 先问系统有哪些用户 (pm list users), 再逐用户问包名.
+        val usersOut = runCatching {
+            Shell.cmd("pm list users 2>/dev/null").exec().out
+        }.getOrDefault(emptyList())
+        val users = parsePmUsers(usersOut)
+        val primaryPkgs = primary.associateBy { it.packageName }
+        val pmInfoCache = HashMap<String, ApplicationInfo?>()
+        for ((userId, _) in users) {
+            if (userId == PKGUtils.getUserId(android.os.Process.myUid())) continue
+            val pkgOut = runCatching {
+                Shell.cmd("pm list packages --user $userId 2>/dev/null").exec().out
+            }.getOrDefault(emptyList())
+            val pkgs = parsePmPackages(pkgOut)
+            for (pkg in pkgs) {
+                val key = pkg + "#" + userId
+                if (!seen.add(key)) continue
+                // 优先复用主用户同包名的 ApplicationInfo (图标/label/系统标记都一致).
+                var info = primaryPkgs[pkg]
+                if (info == null) {
+                    info = pmInfoCache.getOrPut(pkg) {
+                        runCatching { pm.getApplicationInfo(pkg, 0) }.getOrNull()
+                    }
+                }
+                if (info == null) continue
+                if (!visible(info)) continue
+                result.add(AppEntry(info, userId))
+            }
+        }
+        return result
     }
 
     val rootOk = remember { mutableStateOf(false) }
     val configOk = remember { mutableStateOf(false) }
-    val apps = remember { mutableStateOf<List<ApplicationInfo>>(emptyList()) }
+    val apps = remember { mutableStateOf<List<AppEntry>>(emptyList()) }
     var appLabels by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
 
     var searchQuery by remember { mutableStateOf("") }
     // 默认落在「首页」.
     var tab by remember { mutableStateOf(MainTab.HOME) }
     var detail by remember { mutableStateOf<AppDetailTarget?>(null) }
-    var sheetApp by remember { mutableStateOf<ApplicationInfo?>(null) }
+    var sheetApp by remember { mutableStateOf<AppEntry?>(null) }
 
     var updateInfo by remember { mutableStateOf<UpdateChecker.UpdateInfo?>(null) }
     var checkingUpdate by remember { mutableStateOf(false) }
@@ -215,10 +303,18 @@ fun MainScreen() {
             }
         }
         val loaded = withContext(Dispatchers.IO) {
-            val list = getInstalledApps(context)
+            val list = getInstalledApps(context, hasRoot)
             val pm = context.packageManager
-            val labels = list.associate { info ->
-                info.packageName to runCatching { info.loadLabel(pm).toString() }.getOrDefault(info.packageName)
+            // label 按包名缓存 (同包不同用户一样); 键是 包名#userId 让查找不用关心用户.
+            val labels = HashMap<String, String>()
+            val byPkg = HashMap<String, String>()
+            for (entry in list) {
+                val pkg = entry.packageName
+                val label = byPkg.getOrPut(pkg) {
+                    runCatching { entry.appInfo.loadLabel(pm).toString() }.getOrDefault(pkg)
+                }
+                labels[pkg + "#" + entry.userId] = label
+                labels.putIfAbsent(pkg, label)
             }
             list to labels
         }
@@ -228,7 +324,7 @@ fun MainScreen() {
     }
 
     // 首次加载; 以及在设置里切换「显示系统软件」后自动重读列表 (开关本身是 snapshot state).
-    LaunchedEffect(AppPrefs.showSystemApps) {
+    LaunchedEffect(AppPrefs.showSystemApps, AppPrefs.showOtherUsers) {
         reloadPermissionsAndApps()
     }
 
@@ -356,13 +452,14 @@ fun MainScreen() {
                     checkingUpdate = checkingUpdate,
                     onCheckUpdate = { checkUpdateNow() },
                     stateHolder = tabsStateHolder,
-                    onOpenApp = { info ->
+                    onOpenApp = { entry ->
                         // 上一次返回手势留下的 backProgress 必须归零, 否则新详情页一进来就是偏移状态.
                         backProgress = 0f
                         detail = AppDetailTarget(
-                            appName = appLabels[info.packageName] ?: info.packageName,
-                            packageName = info.packageName,
-                            userId = PKGUtils.getUserId(info.uid),
+                            appName = appLabels[entry.packageName + "#" + entry.userId]
+                                ?: appLabels[entry.packageName] ?: entry.packageName,
+                            packageName = entry.packageName,
+                            userId = entry.userId,
                         )
                         tab = MainTab.APPS
                     },
@@ -383,7 +480,8 @@ fun MainScreen() {
     }
 
     sheetApp?.let { app ->
-        val appLabel = appLabels[app.packageName] ?: app.packageName
+        val appLabel = appLabels[app.packageName + "#" + app.userId]
+            ?: appLabels[app.packageName] ?: app.packageName
         ModalBottomSheet(
             onDismissRequest = { sheetApp = null },
             sheetState = sheetState,
@@ -391,7 +489,7 @@ fun MainScreen() {
             AppSettingsContent(
                 appName = appLabel,
                 packageName = app.packageName,
-                userId = PKGUtils.getUserId(app.uid),
+                userId = app.userId,
             )
         }
     }
@@ -410,7 +508,7 @@ fun MainScreen() {
 private fun MainTabs(
     context: Context,
     packageManager: PackageManager,
-    apps: List<ApplicationInfo>,
+    apps: List<AppEntry>,
     appLabels: Map<String, String>,
     searchQuery: String,
     onSearchQueryChange: (String) -> Unit,
@@ -423,8 +521,8 @@ private fun MainTabs(
     checkingUpdate: Boolean,
     onCheckUpdate: () -> Unit,
     stateHolder: SaveableStateHolder,
-    onOpenApp: (ApplicationInfo) -> Unit,
-    onLongPressApp: (ApplicationInfo) -> Unit,
+    onOpenApp: (AppEntry) -> Unit,
+    onLongPressApp: (AppEntry) -> Unit,
     appsLoading: Boolean,
     onReloadApps: () -> Unit,
 ) {
@@ -618,15 +716,15 @@ private fun MainHeader(
 private fun AppsTab(
     context: Context,
     packageManager: PackageManager,
-    apps: List<ApplicationInfo>,
+    apps: List<AppEntry>,
     appLabels: Map<String, String>,
     searchQuery: String,
     runtime: RuntimeState?,
     appsLoading: Boolean,
     rootOk: Boolean,
     onReload: () -> Unit,
-    onOpenApp: (ApplicationInfo) -> Unit,
-    onLongPressApp: (ApplicationInfo) -> Unit,
+    onOpenApp: (AppEntry) -> Unit,
+    onLongPressApp: (AppEntry) -> Unit,
 ) {
     if (apps.isEmpty()) {
         // 读完了还是空: 多半是 root 没授权 / 包可见性没生效, 给一个能重试的空状态,
@@ -679,10 +777,13 @@ private fun AppsTab(
         if (query.isEmpty()) {
             apps
         } else {
-            apps.filter { info ->
-                val label = appLabels[info.packageName] ?: info.packageName
+            apps.filter { entry ->
+                val label = appLabels[entry.packageName + "#" + entry.userId]
+                    ?: appLabels[entry.packageName] ?: entry.packageName
+                val userKey = (if (entry.userId == 0) "" else entry.userId.toString() + "#") + entry.packageName
                 label.contains(query, ignoreCase = true) ||
-                    info.packageName.contains(query, ignoreCase = true)
+                    entry.packageName.contains(query, ignoreCase = true) ||
+                    userKey.contains(query, ignoreCase = true)
             }
         }
     }
@@ -696,23 +797,24 @@ private fun AppsTab(
     val sortedApps = remember(filteredApps, runtimeIndex, AppPrefs.sortBackgroundFirst) {
         val backgroundFirst = AppPrefs.sortBackgroundFirst
         filteredApps.sortedWith(
-            compareBy<ApplicationInfo> { info ->
+            compareBy<AppEntry> { entry ->
                 if (!backgroundFirst) {
                     0
                 } else {
-                    val state = runtimeIndex[runtimeKey(info.packageName, PKGUtils.getUserId(info.uid))]
+                    val state = runtimeIndex[runtimeKey(entry.packageName, entry.userId)]
                     if (state != null && state.liveProcesses > 0 && !state.visible) 0 else 1
                 }
-            }.thenByDescending { info ->
+            }.thenByDescending { entry ->
                 if (!backgroundFirst) {
                     0
                 } else {
-                    runtimeIndex[runtimeKey(info.packageName, PKGUtils.getUserId(info.uid))]?.liveProcesses ?: 0
+                    runtimeIndex[runtimeKey(entry.packageName, entry.userId)]?.liveProcesses ?: 0
                 }
-            }.thenByDescending { info ->
-                AppConfigs.isWhiteApp(info.packageName, PKGUtils.getUserId(info.uid))
-            }.thenBy { info ->
-                (appLabels[info.packageName] ?: info.packageName).lowercase()
+            }.thenByDescending { entry ->
+                AppConfigs.isWhiteApp(entry.packageName, entry.userId)
+            }.thenBy { entry ->
+                (appLabels[entry.packageName + "#" + entry.userId]
+                    ?: appLabels[entry.packageName] ?: entry.packageName).lowercase()
             }
         )
     }
@@ -739,17 +841,18 @@ private fun AppsTab(
             ) {
                 items(
                     items = sortedApps,
-                    key = { appInfo -> appInfo.uid.toString() + "#" + appInfo.packageName }
-                ) { appInfo ->
-                    val userId = PKGUtils.getUserId(appInfo.uid)
+                    key = { entry -> entry.userId.toString() + "#" + entry.packageName }
+                ) { entry ->
                     AppItem(
-                        appInfo = appInfo,
-                        appName = appLabels[appInfo.packageName] ?: appInfo.packageName,
+                        appInfo = entry.appInfo,
+                        userId = entry.userId,
+                        appName = appLabels[entry.packageName + "#" + entry.userId]
+                            ?: appLabels[entry.packageName] ?: entry.packageName,
                         packageManager = packageManager,
                         runtimeAvailable = runtime != null,
-                        appState = runtimeIndex[runtimeKey(appInfo.packageName, userId)],
-                        onOpen = { onOpenApp(appInfo) },
-                        onLongPress = { onLongPressApp(appInfo) },
+                        appState = runtimeIndex[runtimeKey(entry.packageName, entry.userId)],
+                        onOpen = { onOpenApp(entry) },
+                        onLongPress = { onLongPressApp(entry) },
                     )
                 }
             }
@@ -761,6 +864,9 @@ private fun AppsTab(
 @Composable
 private fun AppItem(
     appInfo: ApplicationInfo,
+    /** 该条目所属的安卓用户 (主用户 / 工作资料 / 双开); 不能用 appInfo.uid 算, 其它用户的
+     * ApplicationInfo 是复用主用户的那份, uid 是主用户的. */
+    userId: Int,
     appName: String,
     packageManager: PackageManager,
     runtimeAvailable: Boolean,
@@ -780,7 +886,6 @@ private fun AppItem(
     }
 
     val context = LocalContext.current
-    val userId = PKGUtils.getUserId(appInfo.uid)
     val white = AppConfigs.isWhiteApp(appInfo.packageName, userId)
     // 用户自己开的「强制保护」: 列表里标出来, 免得以为它还能被冻.
     val extraProtected = AppConfigs.isExtraProtected(appInfo.packageName, userId)

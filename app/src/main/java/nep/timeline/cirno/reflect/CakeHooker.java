@@ -103,8 +103,8 @@ public class CakeHooker {
         private final boolean useCallback;
 
         public CustomHooker(BeforeCallback beforeCallback, AfterCallback afterCallback) {
-            this.beforeCallback = beforeCallback != null ? beforeCallback : _ -> {};
-            this.afterCallback = afterCallback != null ? afterCallback : _ -> {};
+            this.beforeCallback = beforeCallback != null ? beforeCallback : ignored -> {};
+            this.afterCallback = afterCallback != null ? afterCallback : ignored -> {};
             this.useCallback = false;
         }
 

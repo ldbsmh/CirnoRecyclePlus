@@ -8,6 +8,7 @@ import nep.timeline.cirno.configs.ConfigWriter
 import nep.timeline.cirno.configs.checkers.AppConfigs
 import nep.timeline.cirno.configs.settings.AppOptions
 import nep.timeline.cirno.configs.settings.ApplicationSettings
+import java.util.LinkedHashSet
 
 /**
  * 单应用冻结选项的不可变快照 (Compose 只有不可变对象才能可靠触发重组).
@@ -25,6 +26,7 @@ data class AppOptionsValue(
     val allowNetworkSpeedExemption: Boolean = false,
     val allowReclaim: Boolean = true,
     val wakeOnPush: Boolean = true,
+    val wakeOnKernelNet: Boolean = false,
     val allowFreezeGoogle: Boolean = false,
     val freezeSystemApp: Boolean = false,
     val processMode: Int = AppOptions.PROCESS_MODE_ALL,
@@ -73,6 +75,7 @@ object AppOptionsStore {
                 allowNetworkSpeedExemption = options.allowNetworkSpeedExemption,
                 allowReclaim = options.allowReclaim,
                 wakeOnPush = options.wakeOnPush,
+                wakeOnKernelNet = options.wakeOnKernelNet,
                 allowFreezeGoogle = options.allowFreezeGoogle,
                 freezeSystemApp = options.freezeSystemApp,
                 processMode = options.processMode,
@@ -110,7 +113,48 @@ object AppOptionsStore {
     }
 
     /**
-     * 修改白名单并保存.
+     * 只把 [new] 相比 [old] 真正变化的字段写回配置 (差量写入).
+     *
+     * <p>为什么不用 [update] 的整份快照覆盖: 用户快速连点多个开关时, 写队列里可能有多个
+     * 排队任务; 后入队的任务若把「点击那一刻的整份快照」写回, 会把中间已保存的其它字段
+     * 改回旧值. 差量写入只改这一个字段, 与队列顺序无关, 不会互相覆盖.
+     */
+    fun updateField(
+        packageName: String,
+        userId: Int,
+        new: AppOptionsValue,
+        old: AppOptionsValue,
+        onResult: ((Boolean) -> Unit)? = null,
+    ) {
+        ConfigWriter.submit {
+            val ok = try {
+                val options = getOrCreate(packageName, userId)
+                if (new.enabled != old.enabled) options.enabled = new.enabled
+                if (new.keepAudio != old.keepAudio) options.keepAudio = new.keepAudio
+                if (new.keepNetwork != old.keepNetwork) options.keepNetwork = new.keepNetwork
+                if (new.keepAlarms != old.keepAlarms) options.keepAlarms = new.keepAlarms
+                if (new.keepLocation != old.keepLocation) options.keepLocation = new.keepLocation
+                if (new.keepRecording != old.keepRecording) options.keepRecording = new.keepRecording
+                if (new.keepVpn != old.keepVpn) options.keepVpn = new.keepVpn
+                if (new.allowNetworkSpeedExemption != old.allowNetworkSpeedExemption) options.allowNetworkSpeedExemption = new.allowNetworkSpeedExemption
+                if (new.allowReclaim != old.allowReclaim) options.allowReclaim = new.allowReclaim
+                if (new.wakeOnPush != old.wakeOnPush) options.wakeOnPush = new.wakeOnPush
+                if (new.wakeOnKernelNet != old.wakeOnKernelNet) options.wakeOnKernelNet = new.wakeOnKernelNet
+                if (new.allowFreezeGoogle != old.allowFreezeGoogle) options.allowFreezeGoogle = new.allowFreezeGoogle
+                if (new.freezeSystemApp != old.freezeSystemApp) options.freezeSystemApp = new.freezeSystemApp
+                if (new.processMode != old.processMode) options.processMode = new.processMode
+                if (new.selected != old.selected) options.selectedProcesses = LinkedHashSet(new.selected)
+                options.sanitize()
+                ConfigManager.manager.saveConfigSU()
+            } catch (t: Throwable) {
+                false
+            }
+            if (onResult != null)
+                mainHandler.post { onResult(ok) }
+        }
+    }
+
+    /** 修改白名单并保存.
      *
      * @param onResult (是否有变化, 是否保存成功), 在主线程回调
      */
@@ -129,7 +173,24 @@ object AppOptionsStore {
                     settings.whiteApps = LinkedHashSet()
 
                 val key = AppConfigs.key(packageName, userId)
-                changed = if (white) settings.whiteApps.add(key) else settings.whiteApps.remove(key)
+                if (white) {
+                    // 精确项优先; 同时去掉可能存在的「单用户排除」标记.
+                    val a = settings.whiteApps.add(key)
+                    val b = settings.whiteApps.remove("#!" + key)
+                    changed = a || b
+                } else {
+                    val removed = settings.whiteApps.remove(key)
+                    // 裸包名白名单 (`pkg`) 对所有用户生效: 手写 JSON 配了全局白名单时,
+                    // 给单个用户关掉不能删裸包名 (会连其它用户一起关), 所以保留裸包名,
+                    // 另写一条 `#!pkg#userId` 排除标记, AppConfigs.isWhiteApp 里优先识别它.
+                    val bare = settings.whiteApps.contains(packageName)
+                    if (bare) {
+                        val exclude = "#!" + key
+                        changed = settings.whiteApps.add(exclude) || removed
+                    } else {
+                        changed = removed
+                    }
+                }
                 if (changed) ConfigManager.manager.saveConfigSU() else true
             } catch (t: Throwable) {
                 false
@@ -213,7 +274,11 @@ object AppOptionsStore {
         if (settings.appOptions == null)
             settings.appOptions = LinkedHashMap()
 
+        // 精确的 `包名#userId` 优先; 没有时再看裸 `包名` 的统一配置 (手写 JSON 对所有用户生效,
+        // 和 AppConfigs.getOptions 的「精确优先于裸包名」一致), 都没有才新建默认项.
         val key = AppConfigs.key(packageName, userId)
+        settings.appOptions[key]?.let { return it }
+        settings.appOptions[packageName]?.let { return it }
         return settings.appOptions.getOrPut(key) { AppOptions() }
     }
 }

@@ -28,6 +28,12 @@ public class RuntimeState {
     /** 最后一次手动操作的执行时间 (epoch 毫秒), 0 表示本次开机还没执行过. */
     public long lastActionAtMs;
 
+    /** ReKernel-X 内核通道当前是否已连接 (App 首页显示接入状态用; 旧状态文件没有该字段时为 false). */
+    public boolean rekernelXConnected = false;
+
+    /** ReKernel-X 通道当前监控的网络 UID 数量. */
+    public int rekernelXMonitoredUids = 0;
+
     /** 正在运行的应用状态列表. */
     public List<AppRuntimeState> apps = new ArrayList<>();
 }

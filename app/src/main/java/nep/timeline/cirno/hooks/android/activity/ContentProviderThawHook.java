@@ -43,7 +43,7 @@ public class ContentProviderThawHook {
                 for (Method method : clazz.getDeclaredMethods()) {
                     if (!isTargetMethod(method) || !hasStringParameter(method))
                         continue;
-                    CakeHooker.hookBefore(method, callback -> handle(callback.getArgs()));
+                    CakeHooker.hookBefore(method, callback -> handle(callback.getArgs(), method));
                     count++;
                 }
             } catch (Throwable throwable) {
@@ -74,7 +74,7 @@ public class ContentProviderThawHook {
         return false;
     }
 
-    private static void handle(Object[] args) {
+    private static void handle(Object[] args, Method method) {
         try {
             // 不能假设「第一个 String 参数就是 authority」: getContentProvider 的签名是
             // (caller, callingPackage, name, ...), callingPackage 也是 String. 逐个尝试解析,
@@ -86,7 +86,8 @@ public class ContentProviderThawHook {
                 String packageName = resolveProviderPackage(authority);
                 if (packageName != null && !packageName.isEmpty()) {
                     FreezerService.temporaryUnfreezeIfFrozenByPackage(
-                            packageName, "查询 ContentProvider " + authority, 15_000);
+                            packageName, userIdFromArgs(args, method),
+                            "查询 ContentProvider " + authority, 15_000);
                     return;
                 }
             }
@@ -122,5 +123,39 @@ public class ContentProviderThawHook {
         } catch (Throwable ignored) {
             return null;
         }
+    }
+
+    /**
+     * 从 getContentProvider* 的参数里取 userId (拿不到返回 -1, 调用方按包名兜底).
+     *
+     * <p>签名核对 (AOSP 16 dexdump):
+     * <ul>
+     *     <li>{@code getContentProviderImpl(IApplicationThread, String, IBinder, int, String,
+     *         String, boolean, int userId)}: 最后一个参数;</li>
+     *     <li>{@code getContentProviderExternal(String name, int userId, IBinder, String)}:
+     *         紧跟 name 之后的 int.</li>
+     * </ul>
+     */
+    private static int userIdFromArgs(Object[] args, Method method) {
+        try {
+            if (args == null || method == null || args.length == 0)
+                return -1;
+            Class<?>[] types = method.getParameterTypes();
+            if (types.length != args.length)
+                return -1;
+            int last = types.length - 1;
+            if (types[last] == int.class && args[last] instanceof Integer) {
+                int v = (Integer) args[last];
+                if (v >= 0) return v;
+            }
+            // getContentProviderExternal(String, int, IBinder, String)
+            if (types.length >= 2 && types[0] == String.class && types[1] == int.class
+                    && args[1] instanceof Integer) {
+                int v = (Integer) args[1];
+                if (v >= 0) return v;
+            }
+        } catch (Throwable ignored) {
+        }
+        return -1;
     }
 }

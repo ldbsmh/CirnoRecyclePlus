@@ -67,7 +67,8 @@ public class BroadcastIntentHook {
             if (targetMethod == null)
                 return false;
 
-            CakeHooker.hookBefore(targetMethod, callback -> handle(callback.getArgs()));
+            final Method hookedMethod = targetMethod;
+            CakeHooker.hookBefore(hookedMethod, callback -> handle(callback.getArgs(), hookedMethod));
             return true;
         } catch (Throwable throwable) {
             XposedLog.e("无法监听广播意图 (BroadcastController), 异常:", throwable);
@@ -100,7 +101,7 @@ public class BroadcastIntentHook {
                 if (!hasIntentParameter(method))
                     continue;
 
-                CakeHooker.hookBefore(method, callback -> handle(callback.getArgs()));
+                CakeHooker.hookBefore(method, callback -> handle(callback.getArgs(), method));
                 count++;
             }
 
@@ -122,8 +123,8 @@ public class BroadcastIntentHook {
         return false;
     }
 
-    /** 广播参数里找 Intent, 找到推送 action 就按包名解冻. */
-    private static void handle(Object[] args) {
+    /** 广播参数里找 Intent, 找到推送 action 就按「包名 + 用户」解冻. */
+    private static void handle(Object[] args, Method method) {
         try {
             Intent intent = null;
             for (Object arg : args) {
@@ -144,9 +145,53 @@ public class BroadcastIntentHook {
             if (packageName == null)
                 return;
 
-            FreezerService.temporaryUnfreezeIfNeedByPackage(packageName, "MESSAGE PUSH", PushUtils.PUSH_HOLD_MS);
+            FreezerService.temporaryUnfreezeIfNeedByPackage(packageName, userIdFromArgs(args, method), "MESSAGE PUSH", PushUtils.PUSH_HOLD_MS);
         } catch (Throwable ignored) {
             // Hook 回调里的异常绝对不能抛回 system_server.
         }
     }
+
+    /**
+     * 从 broadcastIntentLocked / broadcastIntent 的参数里取 userId.
+     *
+     * <p>AOSP 16 的这几个方法签名都以 {@code int userId} 结尾 (见 dexdump 核对:
+     * {@code broadcastIntent(..., boolean, boolean, int)} /
+     * {@code broadcastIntentWithFeature(..., boolean, boolean, int)} /
+     * {@code broadcastIntentLocked(..., int userId, ...)} 末尾也是 int userId);
+     * 这里用 {@code method.getParameterTypes()} 确认最后一个参数确实是 int 才取, 避免猜错.
+     * 拿不到返回 -1, 调用方退回按包名处理.
+     */
+    private static int userIdFromArgs(Object[] args, Method method) {
+        try {
+            if (args == null || method == null || args.length == 0)
+                return -1;
+            Class<?>[] types = method.getParameterTypes();
+            if (types.length != args.length)
+                return -1;
+            // 先试「最后一个参数就是 int userId」(broadcastIntent / broadcastIntentWithFeature 的签名):
+            //   broadcastIntent(IApplicationThread, Intent, String, IIntentReceiver, int, String,
+            //                   Bundle, String[], int, Bundle, boolean, boolean, int userId)
+            int last = types.length - 1;
+            if (types[last] == int.class && args[last] instanceof Integer) {
+                int v = (Integer) args[last];
+                if (v >= 0) return v;
+            }
+            // 再试 broadcastIntentLocked 的签名:
+            //   ..., boolean ordered, boolean sticky, int callingPid, int callingUid, int userId,
+            //       int realCallingPid, int realCallingUid, ...
+            // 找第一个「紧跟 boolean 之后的一串连续 int」, 第 3 个就是 userId.
+            for (int i = 0; i + 3 < types.length; i++) {
+                if (types[i] == boolean.class && types[i + 1] == int.class
+                        && types[i + 2] == int.class && types[i + 3] == int.class
+                        && args[i + 1] instanceof Integer && args[i + 2] instanceof Integer
+                        && args[i + 3] instanceof Integer) {
+                    int v = (Integer) args[i + 3];
+                    if (v >= 0) return v;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return -1;
+    }
+
 }

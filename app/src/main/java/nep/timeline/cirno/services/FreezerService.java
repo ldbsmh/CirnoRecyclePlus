@@ -55,6 +55,17 @@ public class FreezerService {
     private static final Map<String, Long> FREEZE_HOLD_UNTIL_MS = new ConcurrentHashMap<>();
 
     /**
+     * 推送窗口的 key: `包名#userId` 精确到用户; 裸 `包名` 是兼容旧调用 / 拿不到用户时的兜底.
+     *
+     * <p>为什么必须带 userId: 主应用和分身/工作资料是同一个包名的两个独立 AppRecord
+     * (UID 不同, 如 10338 / 1110338), 只按包名记窗口会让给分身续期的推送把主应用也挡住不冻结,
+     * 反之亦然.
+     */
+    private static String holdKey(String packageName, int userId) {
+        return packageName + "#" + userId;
+    }
+
+    /**
      * 冻结一个应用 (自动冻结入口, 由 FreezerHandler 在应用退到后台一段时间后调用).
      *
      * <p>与上游 Cirno 的区别:
@@ -86,7 +97,7 @@ public class FreezerService {
             return;
 
         // 推送窗口内不冻结: 重新安排一次「窗口结束后的冻结」.
-        long holdRemaining = freezeHoldRemaining(appRecord.getPackageName());
+        long holdRemaining = freezeHoldRemaining(appRecord.getPackageName(), appRecord.getUserId());
         if (holdRemaining > 0) {
             FreezerHandler.sendFreezeMessageIgnoreMessages(appRecord, holdRemaining + 200);
             return;
@@ -615,11 +626,10 @@ public class FreezerService {
     }
 
     /**
-     * 推送到达时按包名解冻.
+     * 推送到达时按包名解冻 (兜底: 调用方拿不到 userId 时用, 解冻该包所有用户的 AppRecord).
      *
-     * <p>为什么不按 userId: OEM 的广播方法参数布局经常变, 按包名找所有用户的 AppRecord 更稳;
-     * 推送目标应用通常只有一个用户. 找不到 AppRecord (进程还没创建) 时仍记录免冻结窗口,
-     * 让随后 ProcessAdd 触发的冻结被挡住.
+     * <p>能用 {@link #temporaryUnfreezeIfNeedByPackage(String, int, String, long)} 时优先它:
+     * 主应用和分身 / 工作资料是同一包名的两个独立 AppRecord (UID 不同), 只按包名会把两个都解冻.
      */
     public static void temporaryUnfreezeIfNeedByPackage(String packageName, String reason, long interval) {
         if (packageName == null || packageName.isEmpty())
@@ -647,7 +657,47 @@ public class FreezerService {
             holdFreezeForPackage(packageName, interval);
     }
 
-    /** 记录包名的「推送免冻结窗口」. */
+    /**
+     * 推送到达时按「包名 + 用户」解冻: 只解冻这个用户下的 AppRecord, 不牵连同包的其他用户
+     * (主应用 / 分身 / 工作资料各自独立). 窗口也只记在这个用户上.
+     */
+    public static void temporaryUnfreezeIfNeedByPackage(String packageName, int userId, String reason, long interval) {
+        if (packageName == null || packageName.isEmpty())
+            return;
+        if (userId < 0) {
+            // 拿不到用户信息 (例如广播记录里没有 userId 字段): 退回按包名处理所有用户.
+            temporaryUnfreezeIfNeedByPackage(packageName, reason, interval);
+            return;
+        }
+
+        AppRecord appRecord = AppService.get(packageName, userId);
+        boolean held = false;
+        if (appRecord != null && !appRecord.isProtected()
+                && AppConfigs.isFreezeEnabled(packageName, userId)
+                && AppConfigs.getOptions(packageName, userId).wakeOnPush) {
+            held = true;
+            temporaryUnfreezeIfNeed(appRecord, reason, interval);
+        }
+        // 应用没记录 / 被保护时也要记窗口: 进程还没创建时 ProcessAddHook 会看窗口.
+        if (held || appRecord == null)
+            holdFreezeForPackage(packageName, userId, interval);
+    }
+
+    /** 记录「包名 + 用户」的推送免冻结窗口 (精确到用户: 分身 / 工作资料的窗口不影响主应用). */
+    public static void holdFreezeForPackage(String packageName, int userId, long durationMs) {
+        if (packageName == null || packageName.isEmpty())
+            return;
+        long until = SystemClock.elapsedRealtime() + Math.max(1000L, durationMs);
+        FREEZE_HOLD_UNTIL_MS.put(holdKey(packageName, userId), until);
+    }
+
+    /**
+     * 记录包名的「推送免冻结窗口」(兜底: 调用方拿不到 userId 时用, 对包名下所有用户生效).
+     *
+     * @deprecated 用 {@link #holdFreezeForPackage(String, int, long)} 精确到用户. 保留给
+     *             拿不到 userId 的旧调用 (广播 intent 里没有 user 信息时).
+     */
+    @Deprecated
     public static void holdFreezeForPackage(String packageName, long durationMs) {
         if (packageName == null || packageName.isEmpty())
             return;
@@ -656,7 +706,7 @@ public class FreezerService {
     }
 
     /**
-     * 服务启动 / 绑定前解冻: 只处理当前确实被冻结的应用.
+     * 服务启动 / 绑定前解冻 (兜底: 拿不到 userId 时按包名处理所有用户).
      *
      * <p>服务启动非常频繁, 如果对每个启动都排一次冻结消息会拖慢 Freezer 线程;
      * 只有「已经冻结」的应用才需要先解冻, 未冻结的应用本来就能正常启动服务.
@@ -684,14 +734,45 @@ public class FreezerService {
             holdFreezeForPackage(packageName, interval);
     }
 
-    /** 距推送免冻结窗口结束还剩多少毫秒; 0 表示没有窗口 / 已过期. */
-    private static long freezeHoldRemaining(String packageName) {
+    /** 服务启动 / 绑定前解冻 (精确到用户): 只动「包名 + 用户」自己, 不牵连同包其他用户. */
+    public static void temporaryUnfreezeIfFrozenByPackage(String packageName, int userId, String reason, long interval) {
+        if (packageName == null || packageName.isEmpty())
+            return;
+        if (userId < 0) {
+            temporaryUnfreezeIfFrozenByPackage(packageName, reason, interval);
+            return;
+        }
+        AppRecord appRecord = AppService.get(packageName, userId);
+        if (appRecord == null || appRecord.isProtected())
+            return;
+        if (!appRecord.isFrozen() && !appRecord.isReportedFrozen() && !hasFrozenProcess(appRecord))
+            return;
+        temporaryUnfreezeIfNeed(appRecord, reason, interval);
+        holdFreezeForPackage(packageName, userId, interval);
+    }
+
+
+    /**
+     * 距推送免冻结窗口结束还剩多少毫秒; 0 表示没有窗口 / 已过期.
+     *
+     * <p>先查 `包名#userId` 的精确窗口; 没有时再查裸包名窗口 (只有拿不到用户信息时才写入).
+     */
+    private static long freezeHoldRemaining(String packageName, int userId) {
         if (packageName == null || packageName.isEmpty())
             return 0L;
-        Long until = FREEZE_HOLD_UNTIL_MS.get(packageName);
+        long now = SystemClock.elapsedRealtime();
+        String key = holdKey(packageName, userId);
+        Long until = FREEZE_HOLD_UNTIL_MS.get(key);
+        if (until != null) {
+            long remaining = until - now;
+            if (remaining > 0L)
+                return remaining;
+            FREEZE_HOLD_UNTIL_MS.remove(key);
+        }
+        until = FREEZE_HOLD_UNTIL_MS.get(packageName);
         if (until == null)
             return 0L;
-        long remaining = until - SystemClock.elapsedRealtime();
+        long remaining = until - now;
         if (remaining <= 0L) {
             FREEZE_HOLD_UNTIL_MS.remove(packageName);
             return 0L;
