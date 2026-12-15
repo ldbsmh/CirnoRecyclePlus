@@ -50,3 +50,16 @@ jobs:
           name: CirnoRecyclePlus-debug
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: warn
+
+      # 日常 main 构建也产出刷机模块 zip (release.yml 只在 tag v* 时才打包模块).
+      # package-module.sh 会把 APK 放进 module 的 apk/ 目录并校验签名, 输出
+      # dist/Cirno-Recycle-Plus-<module.prop version>.zip.
+      - name: Package flashable module zip
+        run: bash scripts/package-module.sh app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Upload module zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: CirnoRecyclePlus-module
+          path: dist/Cirno-Recycle-Plus-*.zip
+          if-no-files-found: warn
