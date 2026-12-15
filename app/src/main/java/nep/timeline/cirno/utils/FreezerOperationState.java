@@ -90,6 +90,15 @@ public final class FreezerOperationState {
         return confirmedState;
     }
 
+    /**
+     * Last kernel-confirmed state, deliberately independent of the latest requested state.
+     * A pending/failed THAW must remain frozen for UID aggregation until the kernel confirms
+     * THAWED; a pending FREEZE must not be reported as frozen before confirmation.
+     */
+    public synchronized boolean isKernelFrozenConfirmed() {
+        return confirmedState == FROZEN;
+    }
+
     public synchronized long getSequence() {
         return sequence;
     }

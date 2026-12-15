@@ -16,7 +16,7 @@ public class ProcessService {
 
     static {
         // 用于真机日志确认实际加载的源码版本，避免把旧 APK 的日志误判为新补丁失效。
-        Log.i("CIRNO_R2_8_BUILD_MARKER: bounded THAW recovery backoff and PID-starttime retry identity enabled");
+        Log.i("CIRNO_R2_9_BUILD_MARKER: kernel-confirmed UID aggregation, startup retry quieting, and PID starttime recovery enabled");
     }
 
     public static ProcessRecord addProcessRecord(Object record) {

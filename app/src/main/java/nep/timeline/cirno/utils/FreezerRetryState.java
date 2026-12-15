@@ -18,8 +18,14 @@ public final class FreezerRetryState {
     private boolean exhaustionLogged;
 
     public synchronized Decision acquire(int currentPid, long currentStartTime, long nowMs) {
-        if (currentPid <= 0 || currentStartTime <= 0L)
+        if (currentPid <= 0)
             return Decision.EXHAUSTED;
+        // /proc may be temporarily unreadable during process startup/teardown. Do not burn the
+        // bounded retry budget until the process identity can actually be established.
+        if (currentStartTime <= 0L) {
+            nextAllowedAtMs = nowMs + 1_000L;
+            return Decision.WAIT;
+        }
 
         if (pid != currentPid || startTime != currentStartTime) {
             resetLocked();

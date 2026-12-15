@@ -144,7 +144,10 @@ public class FreezerService {
             if (processRecord == null || processRecord.isDeathProcess())
                 continue;
             liveProcesses++;
-            if (processRecord.isFrozen())
+            // Java `frozen` tracks accepted intent for immediate control flow. UID-level state
+            // must use the last kernel-confirmed state, otherwise an accepted-but-not-yet-applied
+            // FREEZE/THAW can prematurely notify or unnotify ActivityManager.
+            if (processRecord.isKernelFrozenConfirmed())
                 frozenProcesses++;
         }
 
@@ -354,7 +357,10 @@ public class FreezerService {
             if (processRecord == null || processRecord.isDeathProcess())
                 continue;
             liveProcesses++;
-            if (processRecord.isFrozen())
+            // Java `frozen` tracks accepted intent for immediate control flow. UID-level state
+            // must use the last kernel-confirmed state, otherwise an accepted-but-not-yet-applied
+            // FREEZE/THAW can prematurely notify or unnotify ActivityManager.
+            if (processRecord.isKernelFrozenConfirmed())
                 frozenProcesses++;
         }
 

@@ -65,7 +65,10 @@ public class FreezerRetryStateTest {
     @Test
     public void unavailableIdentityCannotConsumeRetryBudget() {
         FreezerRetryState state = new FreezerRetryState();
-        assertEquals(FreezerRetryState.Decision.EXHAUSTED, state.acquire(42, -1L, 0L));
+        assertEquals(FreezerRetryState.Decision.WAIT, state.acquire(42, -1L, 0L));
         assertEquals(0, state.getAttempts());
+        assertEquals(1_000L, state.getNextAllowedAtMs());
+        assertEquals(FreezerRetryState.Decision.ALLOW, state.acquire(42, 123L, 1_000L));
+        assertEquals(1, state.getAttempts());
     }
 }

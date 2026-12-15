@@ -786,3 +786,9 @@
 - 新增 `FreezerRetryStateTest`，覆盖退避、预算耗尽、PID/starttime 变化、显式重置和身份不可用场景。
 - 保持 cgroup I/O 在原有 Freezer 路径执行；没有把额外 cgroup I/O 放入 AMS/WMS 快速 Hook。
 
+
+
+## R2.9 / 2.8-beta
+- 修复 `/proc/<pid>/stat` 启动/退出竞态导致的重试预算误耗尽：身份暂不可读时进入 1 秒等待，不消耗有限重试次数；PID 无效仍由进程生命周期清理路径处理。
+- 降低 system_server 启动期间 Settings provider 尚未就绪时的输入法初始化日志噪声；启动重试阶段静默，达到 60 次上限后只输出一次明确告警；显式刷新仍保留异常日志。
+- UID 冻结状态聚合改为依据最后一次内核确认状态；THAW 请求提交后不会提前向系统上报 UID 已解冻，直到 `cgroup.events` 确认 THAWED 后再异步重算并上报。

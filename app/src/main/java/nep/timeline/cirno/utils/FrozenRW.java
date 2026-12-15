@@ -8,6 +8,7 @@ import java.nio.file.Paths;
 import java.util.List;
 
 import nep.timeline.cirno.log.Log;
+import nep.timeline.cirno.services.FreezerService;
 import nep.timeline.cirno.threads.FreezerHandler;
 import nep.timeline.cirno.virtuals.ProcessRecord;
 
@@ -132,6 +133,9 @@ public class FrozenRW {
                     Log.d("cgroup 内核状态已确认: op=" + operation + " uid=" + record.getRunningUid()
                             + " pid=" + record.getPid() + " seq=" + operationToken
                             + " attempt=" + attempt[0]);
+                    // Recompute UID-wide frozen/reporting state only after the asynchronous kernel
+                    // transition is confirmed. This callback runs on FreezerHandler, not AMS/WMS.
+                    FreezerService.updateReportedState(record.getAppRecord());
                 } else {
                     Log.d("cgroup 状态核验确认时操作已过期: op=" + operation + " pid=" + record.getPid()
                             + " seq=" + operationToken);

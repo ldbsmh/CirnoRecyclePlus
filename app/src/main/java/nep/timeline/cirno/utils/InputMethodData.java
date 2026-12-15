@@ -76,10 +76,12 @@ public class InputMethodData {
         if (currentInputMethodApp != null)
             return;
 
-        boolean ok = refreshFromSettings();
+        // Early system_server boot commonly has no Settings provider yet. Keep expected
+        // initialization races quiet; emit one actionable warning only after the retry budget.
+        boolean ok = refreshFromSettings(false);
         if (ok || attempt >= REFRESH_MAX_ATTEMPTS) {
             if (!ok)
-                Log.w("读取当前输入法失败, 输入法可能被当成普通应用冻结");
+                Log.w("读取当前输入法失败, 已达到启动重试上限; 请检查 Settings provider / AMS Context");
             return;
         }
 
@@ -112,6 +114,10 @@ public class InputMethodData {
      * @return 是否成功解析并设置
      */
     public static boolean refreshFromSettings() {
+        return refreshFromSettings(true);
+    }
+
+    private static boolean refreshFromSettings(boolean logFailure) {
         try {
             Context context = ActivityManagerService.getContext();
             if (context == null)
@@ -138,7 +144,8 @@ public class InputMethodData {
             }
             return true;
         } catch (Throwable throwable) {
-            Log.w("读取当前输入法失败", throwable);
+            if (logFailure)
+                Log.w("读取当前输入法失败", throwable);
             return false;
         }
     }

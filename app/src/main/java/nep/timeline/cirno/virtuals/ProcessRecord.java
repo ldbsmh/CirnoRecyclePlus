@@ -143,6 +143,10 @@ public class ProcessRecord {
         return freezerOperationState.getConfirmedState();
     }
 
+    public boolean isKernelFrozenConfirmed() {
+        return freezerOperationState.isKernelFrozenConfirmed();
+    }
+
     public long getFreezerOperationSequence() {
         return freezerOperationState.getSequence();
     }
