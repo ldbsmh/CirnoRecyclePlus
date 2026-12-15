@@ -41,6 +41,7 @@ public class SendSignalQuietHook extends MethodHook {
                 if (processRecord == null || processRecord.isDeathProcess())
                     return;
 
+                // 静默杀进程路径必须跳过 thaw，避免在 SIGKILL 前后对正在退出的 cgroup 写入。
                 ProcessService.removeProcessRecordWithoutThawIfCurrent(processRecord, "SIGKILL(quiet)");
             }
         };

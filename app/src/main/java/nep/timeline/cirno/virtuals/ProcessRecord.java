@@ -2,6 +2,8 @@ package nep.timeline.cirno.virtuals;
 
 import android.content.pm.ApplicationInfo;
 
+import java.util.concurrent.atomic.AtomicLong;
+
 import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.Setter;
@@ -38,6 +40,8 @@ public class ProcessRecord {
     /** 进程启动时间缓存: -2 表示还没读过; 同一个进程生命周期内不会变, 读一次就够. */
     @Getter(AccessLevel.NONE)
     private volatile long startTimeCache = -2L;
+    /** 每次 cgroup 写入递增，阻止旧的异步核验覆盖 / 误报较新的冻结操作。 */
+    private final AtomicLong freezerOperationSequence = new AtomicLong();
 
     public ProcessRecord(Object instance) {
         this.instance = instance;
@@ -75,6 +79,14 @@ public class ProcessRecord {
 
     public boolean isDeathProcess() {
         return getPid() <= 0;
+    }
+
+    public long nextFreezerOperationToken() {
+        return freezerOperationSequence.incrementAndGet();
+    }
+
+    public boolean isCurrentFreezerOperation(long token) {
+        return freezerOperationSequence.get() == token;
     }
 
     public AppRecord getAppRecord() {
