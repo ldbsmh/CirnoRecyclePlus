@@ -66,35 +66,35 @@ public class ProcessService {
 
     public static void removeProcessRecord(ProcessRecord processRecord) {
         removeProcessRecord(processRecord == null ? null : processRecord.getProcessName(),
-                processRecord == null ? -1 : processRecord.getRunningUid(), null, null, null);
+                processRecord == null ? -1 : processRecord.getRunningUid(), null, null, null, true);
     }
 
     public static void removeProcessRecord(String name, int uid) {
-        removeProcessRecord(name, uid, null, null, null);
+        removeProcessRecord(name, uid, null, null, null, true);
     }
 
     /**
-     * 进程死亡 / 被杀路径: 仍然写一次 cgroup.freeze=0, 但不打「取消管理」日志.
+     * 进程死亡 / 被杀路径: 只移除模块记录，不再写 cgroup.freeze。
      *
-     * <p>写 0 是幂等的: 进程已经死了就是 no-op; 但如果在 AMS 移除记录之后才写, 就可能把
-     * 复用同一个 pid 的新进程错误解冻, 所以必须在 AMS 还持有 ProcessRecord 时执行 (BeforeHook).
+     * <p>进程退出后内核会清理其 cgroup 成员关系；在 SIGKILL 或死亡回调中额外写解冻没有收益，
+     * 还会增加 PID 生命周期竞态和误导性的 WRITE_ACCEPTED 日志。
      */
     public static void removeProcessRecordWithoutThaw(ProcessRecord processRecord, String path) {
         removeProcessRecord(processRecord == null ? null : processRecord.getProcessName(),
-                processRecord == null ? -1 : processRecord.getRunningUid(), path, null, null);
+                processRecord == null ? -1 : processRecord.getRunningUid(), path, null, null, false);
     }
 
-    /** 只移除「仍是当前记录」的那一条, 防止竞态下删掉同名新进程. */
+    /** 只移除「仍是当前记录」的那一条；进程退出 / SIGKILL 路径不执行额外解冻。 */
     public static void removeProcessRecordWithoutThawIfCurrent(ProcessRecord processRecord, String path) {
         removeProcessRecord(processRecord == null ? null : processRecord.getProcessName(),
-                processRecord == null ? -1 : processRecord.getRunningUid(), path, processRecord, null);
+                processRecord == null ? -1 : processRecord.getRunningUid(), path, processRecord, null, false);
     }
 
     /**
      * 按 AMS 的 ProcessRecord 原始对象移除记录 (ProcessList.removeProcessNameLocked 的 args[2]).
      *
      * <p>用底层实例做身份校验: 同 name/uid 的新进程可能已经注册, 只按 name/uid 删除会把新记录
-     * 误删并解冻新 pid.
+     * 误删。该回调对应进程退出清理，不执行额外解冻。
      */
     public static void removeProcessRecordIfCurrent(Object systemProcessRecord) {
         if (systemProcessRecord == null)
@@ -106,12 +106,13 @@ public class ProcessService {
             return;
         }
         removeProcessRecord(processRecord.getProcessName(), processRecord.getRunningUid(),
-                null, null, systemProcessRecord);
+                null, null, systemProcessRecord, false);
     }
 
     private static AppRecord removeProcessRecord(String name, int uid, String path,
                                                  ProcessRecord expected,
-                                                 Object expectedSystemRecord) {
+                                                 Object expectedSystemRecord,
+                                                 boolean thawOnRemoval) {
         if (name == null || uid < 0)
             return null;
 
@@ -157,9 +158,16 @@ public class ProcessService {
         // cgroup 读写放到锁外: PROCESS_NAME_MAP 的锁会被 ProcessAdd/Remove 热路径使用,
         // 在里面做文件 I/O 会阻塞 AMS 的进程管理线程.
         if (thawPid > 0 && processRecord != null && processRecord.isFrozen()) {
-            // 仅清理模块确实标记为冻结的进程；冻结时已缓存 starttime，可阻止误操作复用 PID。
-            FrozenRW.OperationResult result = FrozenRW.thaw(processRecord);
-            Log.d("进程移除解冻清理: uid=" + uid + " pid=" + thawPid + " result=" + result);
+            if (thawOnRemoval) {
+                // 仅用于显式的管理记录移除；冻结时已缓存 starttime，可阻止误操作复用 PID。
+                FrozenRW.OperationResult result = FrozenRW.thaw(processRecord);
+                Log.d("进程移除解冻清理: uid=" + uid + " pid=" + thawPid + " result=" + result);
+            } else {
+                // 进程死亡 / SIGKILL 路径不再写 cgroup.freeze=0：进程退出后内核会清理其 cgroup
+                // 成员关系；此时额外解冻既无必要，也会制造“写入成功但进程仍被杀”的误导日志。
+                Log.d("进程移除跳过解冻: uid=" + uid + " pid=" + thawPid
+                        + " reason=PROCESS_EXIT_OR_KILL");
+            }
         }
 
         if (path != null) {
