@@ -41,6 +41,11 @@ public class SendSignalQuietHook extends MethodHook {
                 if (processRecord == null || processRecord.isDeathProcess())
                     return;
 
+                // 记录命中版本及具体路径；该日志不依赖进程是否处于冻结状态。
+                nep.timeline.cirno.log.Log.d("R2.3_KILL_HOOK path=SIGKILL_QUIET"
+                        + " pid=" + pid + " uid=" + processRecord.getRunningUid()
+                        + " process=" + processRecord.getProcessName());
+
                 // 静默杀进程路径必须跳过 thaw，避免在 SIGKILL 前后对正在退出的 cgroup 写入。
                 ProcessService.removeProcessRecordWithoutThawIfCurrent(processRecord, "SIGKILL(quiet)");
             }

@@ -31,6 +31,7 @@ public class ProcessRemoveHook extends MethodHook {
             public void call(CakeHooker.BeforeHookCallback callback) {
                 // 用 AMS 传进来的 ProcessRecord 原始对象做身份校验: 同 name/uid 的新进程
                 // 可能已经注册, 只按 name+uid 删除会误删新记录并解冻新 pid.
+                nep.timeline.cirno.log.Log.d("R2.3_PROCESS_REMOVE_HOOK source=AMS_REMOVE_PROCESS_NAME");
                 ProcessService.removeProcessRecordIfCurrent(callback.getArgs()[2]);
             }
         };

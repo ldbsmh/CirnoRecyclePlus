@@ -22,6 +22,14 @@ public class HookInit extends XposedModule {
         ClassLoader classLoader = param.getClassLoader();
         CakeHooker.setHostClassLoader(classLoader);
 
+        // 固定构建标识：用于确认设备实际加载的模块版本，避免把旧 APK 的日志误判为新源码行为。
+        XposedLog.i("CIRNO_BUILD_MARKER=R2.3-20261215-A"
+                + " version=" + nep.timeline.cirno.BuildConfig.VERSION_NAME
+                + " versionCode=" + nep.timeline.cirno.BuildConfig.VERSION_CODE);
+        nep.timeline.cirno.log.Log.i("CIRNO_BUILD_MARKER=R2.3-20261215-A"
+                + " version=" + nep.timeline.cirno.BuildConfig.VERSION_NAME
+                + " versionCode=" + nep.timeline.cirno.BuildConfig.VERSION_CODE);
+
         try {
             File source = new File(GlobalVars.LOG_DIR, "current.log");
             File dest = new File(GlobalVars.LOG_DIR, "last.log");

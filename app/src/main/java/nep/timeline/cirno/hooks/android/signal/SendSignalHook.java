@@ -41,6 +41,11 @@ public class SendSignalHook extends MethodHook {
                 if (processRecord == null || processRecord.isDeathProcess())
                     return;
 
+                // 记录命中版本及具体路径；该日志不依赖进程是否处于冻结状态。
+                nep.timeline.cirno.log.Log.d("R2.3_KILL_HOOK path=SIGKILL"
+                        + " pid=" + pid + " uid=" + processRecord.getRunningUid()
+                        + " process=" + processRecord.getProcessName());
+
                 // 正在被 SIGKILL 的进程已经要退出: 这里只移除模块记录，不写 cgroup.freeze=0.
                 ProcessService.removeProcessRecordWithoutThawIfCurrent(processRecord, "SIGKILL");
             }
