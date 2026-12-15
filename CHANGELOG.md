@@ -3,6 +3,23 @@
 本文件只记录 **Cirno Recycle+（二改版）** 相对上游 Cirno 的改动。上游自己的更新记录请见
 [Freezer-Team/Cirno](https://github.com/Freezer-Team/Cirno)。
 
+## v2.3-beta — 2026-12-15
+
+> **测试版（pre-release）**，APK `versionCode=22`、`versionName=2.3-beta`；主模块 `versionCode=23000`。
+> 按约定 beta 不推送 `update.json`（保持指向最近的稳定版）。
+
+### 修复与调整
+
+- **Binder 唤醒策略收敛**：ReKernel-X 与旧 ReKernel 回退通道共用一套策略；同步 Binder 继续立即唤醒冻结 UID，普通异步 oneway 继续忽略，`free_buffer_full` 例外保留。
+- UID 未冻结且不在既有 3 秒 Binder 唤醒窗口时，忽略普通 Binder 流量，避免无效进入 FreezerService。
+- 冻结 UID 的首次 Binder 唤醒不受节流；已解冻 UID 在唤醒窗口内按 250ms 最小间隔延长窗口，减少高频事务导致的重复锁竞争，同时保留连续事务期间的尾随唤醒窗口。
+- 新增 `BinderWakePolicyTest`，覆盖同步 / 异步事件分类、首次唤醒、节流、窗口过期与冻结状态绕过节流。
+- 构建标记更新为 `R2.4-20261215-B`。
+
+### 范围说明
+
+本版本只修改 Binder 事件触发后的临时解冻调度，不修改 Linux Binder 驱动、Binder ioctl、ReKernel-X 内核模块或 cgroup 冻结实现。需在 Android 17 真机验证同步事务等待、连续 Binder 流量、推送和应用切回场景后再考虑正式发布。
+
 ## v2.1-beta — 2026-12-13
 
 > **测试版（pre-release）**，APK `versionCode=20`、`versionName=2.1-beta`；主模块 `versionCode=21000`。

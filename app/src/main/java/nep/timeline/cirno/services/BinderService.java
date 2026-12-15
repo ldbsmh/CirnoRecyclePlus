@@ -9,13 +9,11 @@ import java.net.SocketAddress;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 import nep.timeline.cirno.GlobalVars;
-import nep.timeline.cirno.entity.AppRecord;
 import nep.timeline.cirno.log.Log;
 import nep.timeline.cirno.netlink.NetlinkClient;
 import nep.timeline.cirno.netlink.NetlinkSocketAddress;
@@ -91,18 +89,11 @@ public class BinderService {
                                         String bindertype = params.get("bindertype");
                                         int oneway = StringUtils.StringToInteger(params.get("oneway"));
                                         int targetUid = StringUtils.StringToInteger(params.get("target"));
-                                        if (oneway == 1 && !bindertype.equals("free_buffer_full"))
+                                        if (!BinderWakePolicy.shouldHandleLegacyEvent(oneway, bindertype))
                                             return;
-
-                                        List<AppRecord> appRecords = AppService.getByUid(targetUid);
-                                        if (appRecords == null || appRecords.isEmpty())
-                                            return;
-                                        for (AppRecord appRecord : appRecords) {
-                                            if (appRecord == null)
-                                                continue;
-
-                                            FreezerService.temporaryUnfreezeIfNeed(appRecord, "内核Binder(" + (oneway == 1 ? "ASYNC" : "SYNC") + "), 类型: " + bindertype, 3000);
-                                        }
+                                        RekernelXService.handleBinderWakeEvent(targetUid,
+                                                "旧ReKernel Binder(" + (oneway == 1 ? "ASYNC" : "SYNC")
+                                                        + "), 类型: " + bindertype);
                                     }
                                 });
                             }

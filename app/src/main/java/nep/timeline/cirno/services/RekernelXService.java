@@ -108,7 +108,7 @@ public class RekernelXService {
                     @Override
                     public void binder(int binderType, int oneway, int fromUid, int fromPid,
                                        int targetUid, int targetPid, String rpcName, int code) {
-                        if (oneway == 1 && binderType != BINDER_FREE_BUFFER_FULL)
+                        if (!BinderWakePolicy.shouldHandleEvent(oneway, binderType, BINDER_FREE_BUFFER_FULL))
                             return;
                         String typeName = binderType == BINDER_REPLY ? "REPLY"
                                 : binderType == BINDER_FREE_BUFFER_FULL ? "FREE_BUFFER_FULL" : "TRANSACTION";
@@ -156,15 +156,35 @@ public class RekernelXService {
     }
 
     private static void onBinder(int targetUid, String mode, String typeName, String rpcName, int code) {
+        handleBinderWakeEvent(targetUid,
+                "内核Binder(" + mode + "), 类型: " + typeName + " " + rpcName + "#" + code);
+    }
+
+    /** ReKernel-X 与旧 ReKernel 回退通道共用同一套 Binder 唤醒策略。 */
+    public static void handleBinderWakeEvent(int targetUid, String reason) {
         List<AppRecord> appRecords = AppService.getByUid(targetUid);
         if (appRecords == null || appRecords.isEmpty())
             return;
+
+        boolean hasFrozenState = false;
+        for (AppRecord appRecord : appRecords) {
+            if (appRecord != null && (appRecord.isFrozen() || appRecord.isReportedFrozen()
+                    || FreezerService.hasFrozenProcess(appRecord))) {
+                hasFrozenState = true;
+                break;
+            }
+        }
+
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (!BinderWakePolicy.shouldDispatch(targetUid, now, hasFrozenState, BINDER_UNFREEZE_MS))
+            return;
+
         for (AppRecord appRecord : appRecords) {
             if (appRecord == null)
                 continue;
-            FreezerService.temporaryUnfreezeIfNeed(appRecord,
-                    "内核Binder(" + mode + "), 类型: " + typeName + " " + rpcName + "#" + code, BINDER_UNFREEZE_MS);
+            FreezerService.temporaryUnfreezeIfNeed(appRecord, reason, BINDER_UNFREEZE_MS);
         }
+        Log.d("ReKernel-X: Binder 唤醒已处理 uid=" + targetUid + " window=" + BINDER_UNFREEZE_MS + "ms");
     }
 
     private static void onSignal(int signal, int killerUid, int killerPid, int dstUid, int dstPid) {
