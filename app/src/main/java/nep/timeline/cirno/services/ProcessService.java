@@ -16,7 +16,7 @@ public class ProcessService {
 
     static {
         // 用于真机日志确认实际加载的源码版本，避免把旧 APK 的日志误判为新补丁失效。
-        Log.i("CIRNO_R2_2_BUILD_MARKER: SIGKILL removal skips thaw; cgroup.events verification enabled");
+        Log.i("CIRNO_R2_5_BUILD_MARKER: Binder target PID validation and isolated UID resolution enabled");
     }
 
     public static ProcessRecord addProcessRecord(Object record) {

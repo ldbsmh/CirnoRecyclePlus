@@ -16,6 +16,7 @@ import nep.timeline.cirno.configs.settings.AppOptions;
 import nep.timeline.cirno.entity.AppRecord;
 import nep.timeline.cirno.log.Log;
 import nep.timeline.cirno.threads.Handlers;
+import nep.timeline.cirno.virtuals.ProcessRecord;
 
 /**
  * ReKernel-X (Generic Netlink 协议族 rekernel_x2) 接入.
@@ -112,7 +113,8 @@ public class RekernelXService {
                             return;
                         String typeName = binderType == BINDER_REPLY ? "REPLY"
                                 : binderType == BINDER_FREE_BUFFER_FULL ? "FREE_BUFFER_FULL" : "TRANSACTION";
-                        post(() -> onBinder(targetUid, (oneway == 1 ? "ASYNC" : "SYNC"), typeName, rpcName, code));
+                        post(() -> onBinder(targetUid, targetPid, fromUid, fromPid,
+                                (oneway == 1 ? "ASYNC" : "SYNC"), typeName, rpcName, code));
                     }
 
                     @Override
@@ -155,14 +157,46 @@ public class RekernelXService {
         }
     }
 
-    private static void onBinder(int targetUid, String mode, String typeName, String rpcName, int code) {
-        handleBinderWakeEvent(targetUid,
-                "内核Binder(" + mode + "), 类型: " + typeName + " " + rpcName + "#" + code);
+    private static void onBinder(int targetUid, int targetPid, int fromUid, int fromPid,
+                                 String mode, String typeName, String rpcName, int code) {
+        handleBinderWakeEvent(targetUid, targetPid,
+                "内核Binder(" + mode + "), 类型: " + typeName + " " + rpcName + "#" + code
+                        + " from=" + fromUid + "/" + fromPid);
+    }
+
+    /** 旧 ReKernel 文本协议不提供可靠 targetPid，保留按 UID 处理的兼容入口。 */
+    public static void handleBinderWakeEvent(int targetUid, String reason) {
+        handleBinderWakeEvent(targetUid, 0, reason);
     }
 
     /** ReKernel-X 与旧 ReKernel 回退通道共用同一套 Binder 唤醒策略。 */
-    public static void handleBinderWakeEvent(int targetUid, String reason) {
-        List<AppRecord> appRecords = AppService.getByUid(targetUid);
+    public static void handleBinderWakeEvent(int targetUid, int targetPid, String reason) {
+        int applicationUid = targetUid;
+        if (targetPid > 0) {
+            // Binder 内核事件携带的是运行 UID；隔离进程的运行 UID 与 ApplicationInfo.uid
+            // 不同。通过 AMS 当前 PID 记录映射回所属应用 UID，同时拒绝已退出 / 已复用的 PID。
+            ProcessRecord target;
+            try {
+                target = ProcessService.getProcessRecordByPid(targetPid);
+            } catch (Throwable throwable) {
+                Log.w("ReKernel-X: Binder target PID 查询失败 pid=" + targetPid + " error=" + throwable);
+                return;
+            }
+            if (target == null) {
+                Log.d("ReKernel-X: 丢弃过期 Binder 事件 targetUid=" + targetUid
+                        + " targetPid=" + targetPid + " reason=PROCESS_NOT_TRACKED");
+                return;
+            }
+            applicationUid = BinderWakePolicy.resolveApplicationUid(targetUid, targetPid,
+                    target.getRunningUid(), target.getUid());
+            if (applicationUid <= 0) {
+                Log.w("ReKernel-X: 丢弃 Binder PID 身份不匹配 targetUid=" + targetUid
+                        + " targetPid=" + targetPid + " currentUid=" + target.getRunningUid());
+                return;
+            }
+        }
+
+        List<AppRecord> appRecords = AppService.getByUid(applicationUid);
         if (appRecords == null || appRecords.isEmpty())
             return;
 
@@ -176,15 +210,18 @@ public class RekernelXService {
         }
 
         long now = android.os.SystemClock.elapsedRealtime();
-        if (!BinderWakePolicy.shouldDispatch(targetUid, now, hasFrozenState, BINDER_UNFREEZE_MS))
+        if (!BinderWakePolicy.shouldDispatch(applicationUid, now, hasFrozenState, BINDER_UNFREEZE_MS)) {
             return;
+        }
 
         for (AppRecord appRecord : appRecords) {
             if (appRecord == null)
                 continue;
             FreezerService.temporaryUnfreezeIfNeed(appRecord, reason, BINDER_UNFREEZE_MS);
         }
-        Log.d("ReKernel-X: Binder 唤醒已处理 uid=" + targetUid + " window=" + BINDER_UNFREEZE_MS + "ms");
+        Log.d("ReKernel-X: Binder 唤醒已派发 eventUid=" + targetUid
+                + " appUid=" + applicationUid + " targetPid=" + targetPid
+                + " frozenBefore=" + hasFrozenState + " window=" + BINDER_UNFREEZE_MS + "ms");
     }
 
     private static void onSignal(int signal, int killerUid, int killerPid, int dstUid, int dstPid) {

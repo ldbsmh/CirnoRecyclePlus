@@ -46,9 +46,12 @@ final class BinderWakePolicy {
         if (!hasFrozenState && !inWakeWindow)
             return false;
 
+        // 节流同样适用于 Java 标记仍显示冻结的阶段：第一次写入 cgroup.freeze=0
+        // 是异步请求，内核完成切换前标记可能暂时仍为 frozen。不能让每一条 Binder
+        // 事务都重复进入 FreezerService / 重复写 cgroup；间隔后仍可重试失败的解冻。
         Long lastDispatch = LAST_DISPATCH_MS.get(uid);
-        if (!hasFrozenState && lastDispatch != null
-                && nowMs >= lastDispatch && nowMs - lastDispatch < MIN_DISPATCH_INTERVAL_MS)
+        if (lastDispatch != null && nowMs >= lastDispatch
+                && nowMs - lastDispatch < MIN_DISPATCH_INTERVAL_MS)
             return false;
 
         LAST_DISPATCH_MS.put(uid, nowMs);
@@ -68,6 +71,26 @@ final class BinderWakePolicy {
                 iterator.remove();
             }
         }
+    }
+
+    /**
+     * 将 ReKernel 事件中的运行 UID 映射到应用 UID。
+     * targetPid > 0 时必须确认当前 PID 仍属于事件 UID；不匹配表示事件已过期或 PID 已复用。
+     * targetPid <= 0 用于不提供 PID 的旧协议，保留原 UID 行为。
+     */
+    static int resolveApplicationUid(int eventUid, int targetPid,
+                                     int currentRunningUid, int applicationUid) {
+        if (eventUid <= 0)
+            return -1;
+        if (targetPid <= 0)
+            return eventUid;
+        if (applicationUid <= 0)
+            return -1;
+        // 不同 ReKernel-X / 内核实现可能上报运行 UID 或所属应用 UID；两者任一与当前
+        // AMS ProcessRecord 一致即可确认 PID 仍属于同一应用，避免误拒绝 isolated 进程事件。
+        if (currentRunningUid != eventUid && applicationUid != eventUid)
+            return -1;
+        return applicationUid;
     }
 
     /** 仅供单元测试隔离状态。 */

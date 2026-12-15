@@ -3,6 +3,24 @@
 本文件只记录 **Cirno Recycle+（二改版）** 相对上游 Cirno 的改动。上游自己的更新记录请见
 [Freezer-Team/Cirno](https://github.com/Freezer-Team/Cirno)。
 
+## v2.4-beta — 2026-12-15
+
+> **测试版（pre-release）**，APK `versionCode=23`、`versionName=2.4-beta`；主模块 `versionCode=24000`。
+> 按约定 beta 不推送 `update.json`（保持指向最近的稳定版）。
+
+### Binder 唤醒与进程身份协调
+
+- ReKernel-X Binder 回调保留 targetPid / fromUid / fromPid；处理前核对 AMS 当前 PID 记录，拒绝已经退出或 PID 身份不匹配的过期事件。
+- 支持将 isolated process 的运行 UID 映射回所属应用 UID，避免直接按 isolated UID 查询不到 AppRecord。
+- 250ms 节流也覆盖 cgroup thaw 异步切换期间 Java 标记仍为 frozen 的阶段；首次唤醒仍立即执行，间隔后仍允许重试。
+- 旧 ReKernel 文本协议没有可靠 targetPid 时保留 UID 兼容路径。
+- 新增 `BinderWakePolicyTest` 用例，覆盖 isolated UID 映射、过期 PID 拒绝和冻结过渡期节流。
+- 构建标记更新为 `R2.5-20261215-C`。
+
+### 范围说明
+
+本版本只修改用户态 Binder 事件路由和唤醒节流，不修改 Binder 驱动、ioctl 或内核冻结实现。当前 `current.log` 未包含 R2.4 构建标记，不能作为 R2.4 真机行为验收证据。详见 `R2_5_BINDER_UID_COORDINATION.md`。
+
 ## v2.3-beta — 2026-12-15
 
 > **测试版（pre-release）**，APK `versionCode=22`、`versionName=2.3-beta`；主模块 `versionCode=23000`。

@@ -3,6 +3,7 @@ package nep.timeline.cirno.services;
 import org.junit.After;
 import org.junit.Test;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
@@ -53,9 +54,32 @@ public class BinderWakePolicyTest {
     }
 
     @Test
-    public void frozenUidBypassesThrottleToAvoidMissedWake() {
+    public void frozenUidRetriesAreThrottledWhileKernelTransitionIsPending() {
         assertTrue(BinderWakePolicy.shouldDispatch(10123, 1000L, true, 3000L));
-        assertTrue(BinderWakePolicy.shouldDispatch(10123, 1050L, true, 3000L));
+        assertFalse(BinderWakePolicy.shouldDispatch(10123, 1050L, true, 3000L));
+        assertFalse(BinderWakePolicy.shouldDispatch(10123, 1249L, true, 3000L));
+        assertTrue(BinderWakePolicy.shouldDispatch(10123, 1250L, true, 3000L));
+    }
+
+    @Test
+    public void isolatedRuntimeUidResolvesToOwningApplicationUid() {
+        assertEquals(10123, BinderWakePolicy.resolveApplicationUid(99002, 1234, 99002, 10123));
+    }
+
+    @Test
+    public void ownerUidEventAlsoResolvesForIsolatedProcess() {
+        assertEquals(10123, BinderWakePolicy.resolveApplicationUid(10123, 1234, 99002, 10123));
+    }
+
+    @Test
+    public void staleOrReusedTargetPidIsRejected() {
+        assertEquals(-1, BinderWakePolicy.resolveApplicationUid(99002, 1234, 99003, 10123));
+        assertEquals(-1, BinderWakePolicy.resolveApplicationUid(99002, 1234, 99002, -1));
+    }
+
+    @Test
+    public void legacyEventWithoutPidKeepsUid() {
+        assertEquals(10123, BinderWakePolicy.resolveApplicationUid(10123, 0, -1, -1));
     }
 
     @Test
