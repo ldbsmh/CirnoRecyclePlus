@@ -64,7 +64,11 @@ public class ProcessRecord {
         long cached = startTimeCache;
         if (cached == -2L) {
             cached = ProcessStat.getStartTime(getPid());
-            startTimeCache = cached;
+            // 读取失败不缓存，允许后续操作重试；只有有效 starttime 才固定进程身份。
+            if (cached > 0L)
+                startTimeCache = cached;
+            else
+                return -1L;
         }
         return cached;
     }

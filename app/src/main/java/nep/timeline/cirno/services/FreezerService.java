@@ -192,11 +192,14 @@ public class FreezerService {
                 continue;
             }
 
-            if (FrozenRW.frozen(processRecord.getRunningUid(), processRecord.getPid())) {
+            FrozenRW.OperationResult freezeResult = FrozenRW.freeze(processRecord);
+            if (freezeResult == FrozenRW.OperationResult.WRITE_ACCEPTED) {
                 processRecord.setFrozen(true);
                 processRecord.setManuallyFrozen(false);
                 anyFrozen = true;
             } else {
+                Log.w("自动冻结失败: " + processRecord.getProcessName()
+                        + " pid=" + processRecord.getPid() + " result=" + freezeResult);
                 allFrozen = false;
             }
         }
@@ -380,21 +383,32 @@ public class FreezerService {
             if (processRecord == null || processRecord.isDeathProcess() || !processRecord.isFrozen())
                 continue;
 
-            FrozenRW.thaw(processRecord.getRunningUid(), processRecord.getPid());
-            processRecord.setFrozen(false);
-            processRecord.setManuallyFrozen(false);
-            anyThawed = true;
+            FrozenRW.OperationResult result = FrozenRW.thaw(processRecord);
+            if (result == FrozenRW.OperationResult.WRITE_ACCEPTED
+                    || result == FrozenRW.OperationResult.PROCESS_GONE) {
+                processRecord.setFrozen(false);
+                processRecord.setManuallyFrozen(false);
+                anyThawed = true;
+            } else {
+                Log.w("保留冻结标记，解冻未确认: " + processRecord.getProcessName()
+                        + " pid=" + processRecord.getPid() + " result=" + result);
+            }
         }
 
+        // 重新根据仍存活的进程标记计算 UID 状态。若全部进程仍冻结，不能错误上报解冻。
+        updateFrozenFlagLocked(appRecord);
+        if (appRecord.isFrozen()) {
+            if (reported)
+                notifyFrozenLocked(appRecord);
+            return false;
+        }
         if (!wasFrozen && !anyThawed && !reported)
             return false;
 
-        // 只有真正上报过「uid 冻结」才需要上报解冻 (部分冻结从来没上报过).
         reportUnfrozenLocked(appRecord);
-        appRecord.setFrozen(false);
         appRecord.clearFrozenSince();
         appRecord.resetChildReapState();
-        return true;
+        return anyThawed || wasFrozen || reported;
     }
 
     /** 手动冻结单个进程 (调用方负责更新整应用冻结标记). */
@@ -402,8 +416,12 @@ public class FreezerService {
         synchronized (LOCK) {
             if (processRecord == null || processRecord.isDeathProcess() || processRecord.isFrozen())
                 return false;
-            if (!FrozenRW.frozen(processRecord.getRunningUid(), processRecord.getPid()))
+            FrozenRW.OperationResult result = FrozenRW.freeze(processRecord);
+            if (result != FrozenRW.OperationResult.WRITE_ACCEPTED) {
+                Log.w("手动冻结失败: " + processRecord.getProcessName()
+                        + " pid=" + processRecord.getPid() + " result=" + result);
                 return false;
+            }
             processRecord.setFrozen(true);
             processRecord.setManuallyFrozen(true);
             return true;
@@ -415,7 +433,13 @@ public class FreezerService {
         synchronized (LOCK) {
             if (processRecord == null || processRecord.isDeathProcess() || !processRecord.isFrozen())
                 return false;
-            FrozenRW.thaw(processRecord.getRunningUid(), processRecord.getPid());
+            FrozenRW.OperationResult result = FrozenRW.thaw(processRecord);
+            if (result != FrozenRW.OperationResult.WRITE_ACCEPTED
+                    && result != FrozenRW.OperationResult.PROCESS_GONE) {
+                Log.w("单进程解冻失败，保留冻结标记: " + processRecord.getProcessName()
+                        + " pid=" + processRecord.getPid() + " result=" + result);
+                return false;
+            }
             processRecord.setFrozen(false);
             processRecord.setManuallyFrozen(false);
             return true;
@@ -507,10 +531,16 @@ public class FreezerService {
             if (shouldFreezeProcessLocked(appRecord, options, processRecord.getProcessName()))
                 continue;
 
-            FrozenRW.thaw(processRecord.getRunningUid(), processRecord.getPid());
-            processRecord.setFrozen(false);
-            processRecord.setManuallyFrozen(false);
-            Log.i(appRecord.getPackageNameWithUser() + " 进程规则已排除 " + processRecord.getProcessName() + ", 解冻");
+            FrozenRW.OperationResult result = FrozenRW.thaw(processRecord);
+            if (result == FrozenRW.OperationResult.WRITE_ACCEPTED
+                    || result == FrozenRW.OperationResult.PROCESS_GONE) {
+                processRecord.setFrozen(false);
+                processRecord.setManuallyFrozen(false);
+                Log.i(appRecord.getPackageNameWithUser() + " 进程规则已排除 " + processRecord.getProcessName() + ", 解冻");
+            } else {
+                Log.w(appRecord.getPackageNameWithUser() + " 进程规则解冻失败，保留冻结状态: pid="
+                        + processRecord.getPid() + " result=" + result);
+            }
         }
 
         // 重新对齐「整应用冻结标记 + 系统上报状态」: 处理进程死亡 / 手动操作导致的
@@ -809,8 +839,9 @@ public class FreezerService {
             // 部分冻结 / 只是有零散冻结进程时也要解冻, 保证唤醒事件不会被冻住的进程挡住.
             thawLocked(appRecord);
 
-            // 只有还允许自动冻结时才重新安排冻结.
-            if (AppConfigs.isFreezeEnabled(appRecord.getPackageName(), appRecord.getUserId()))
+            // 解冻未完成时不能安排正常的「解冻后再冻结」窗口；保留状态并等待 reconcile 重试。
+            if (!hasFrozenProcess(appRecord)
+                    && AppConfigs.isFreezeEnabled(appRecord.getPackageName(), appRecord.getUserId()))
                 FreezerHandler.sendFreezeMessageIgnoreMessages(appRecord, interval);
         }
     }
@@ -839,10 +870,16 @@ public class FreezerService {
             if (processRecord == null || processRecord.isDeathProcess() || !processRecord.isFrozen())
                 continue;
             // 只写 cgroup.freeze=0, 这是「进程能不能响应 resume 事务」的唯一关键动作.
-            FrozenRW.thaw(processRecord.getRunningUid(), processRecord.getPid());
-            processRecord.setFrozen(false);
-            processRecord.setManuallyFrozen(false);
-            anyThawed = true;
+            FrozenRW.OperationResult result = FrozenRW.thaw(processRecord);
+            if (result == FrozenRW.OperationResult.WRITE_ACCEPTED
+                    || result == FrozenRW.OperationResult.PROCESS_GONE) {
+                processRecord.setFrozen(false);
+                processRecord.setManuallyFrozen(false);
+                anyThawed = true;
+            } else {
+                Log.w("快速解冻失败，保留冻结标记: " + processRecord.getProcessName()
+                        + " pid=" + processRecord.getPid() + " result=" + result);
+            }
         }
 
         boolean wasFrozen = appRecord.isFrozen();
@@ -868,10 +905,14 @@ public class FreezerService {
             return;
         }
         synchronized (LOCK) {
-            reportUnfrozenLocked(appRecord);
-            appRecord.clearFrozenSince();
-            appRecord.resetChildReapState();
-            if (AppConfigs.isFreezeEnabled(appRecord.getPackageName(), appRecord.getUserId()))
+            // 不能无条件上报 UID 解冻：快速写失败时仍可能有全部进程处于冻结状态。
+            syncReportedStateLocked(appRecord);
+            if (!appRecord.isFrozen()) {
+                appRecord.clearFrozenSince();
+                appRecord.resetChildReapState();
+            }
+            if (AppConfigs.isFreezeEnabled(appRecord.getPackageName(), appRecord.getUserId())
+                    && !hasFrozenProcess(appRecord))
                 FreezerHandler.sendFreezeMessageIgnoreMessages(appRecord, interval);
         }
         Log.d(appRecord.getPackageNameWithUser() + " " + reason + " (快速解冻)");

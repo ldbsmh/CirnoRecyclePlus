@@ -45,8 +45,9 @@ public class ProcessService {
         if (oldRecord != null && oldRecord.isFrozen()) {
             int oldPid = oldRecord.getPid();
             if (oldPid > 0 && oldPid != processRecord.getPid()) {
-                FrozenRW.thaw(oldRecord.getRunningUid(), oldPid);
-                Log.d(oldRecord.getPackageName() + " 旧进程 pid=" + oldPid + " 已被替换, 解冻旧记录");
+                FrozenRW.OperationResult result = FrozenRW.thaw(oldRecord);
+                Log.d(oldRecord.getPackageName() + " 旧进程 pid=" + oldPid
+                        + " 替换清理结果=" + result);
             }
         }
 
@@ -155,8 +156,11 @@ public class ProcessService {
 
         // cgroup 读写放到锁外: PROCESS_NAME_MAP 的锁会被 ProcessAdd/Remove 热路径使用,
         // 在里面做文件 I/O 会阻塞 AMS 的进程管理线程.
-        if (thawPid > 0)
-            FrozenRW.thaw(uid, thawPid);
+        if (thawPid > 0 && processRecord != null && processRecord.isFrozen()) {
+            // 仅清理模块确实标记为冻结的进程；冻结时已缓存 starttime，可阻止误操作复用 PID。
+            FrozenRW.OperationResult result = FrozenRW.thaw(processRecord);
+            Log.d("进程移除解冻清理: uid=" + uid + " pid=" + thawPid + " result=" + result);
+        }
 
         if (path != null) {
             String label = appRecord == null || appRecord.getPackageName() == null

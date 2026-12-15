@@ -570,6 +570,8 @@ public final class RuntimeStateService {
                 return freezeApp(appRecord);
             case RuntimeAction.TYPE_THAW_APP: {
                 boolean changed = FreezerService.thaw(appRecord);
+                if (FreezerService.hasFrozenProcess(appRecord))
+                    return "解冻未完成，仍有进程保持冻结: " + appRecord.getPackageNameWithUser();
                 return changed
                         ? "已解冻 " + appRecord.getPackageNameWithUser()
                         : appRecord.getPackageNameWithUser() + " 当前没有冻结";
@@ -691,7 +693,9 @@ public final class RuntimeStateService {
         // 校验 pid 没有被系统复用给别的进程 (状态文件里带的 startTime 是冻结时的快照).
         if (action.startTime > 0L) {
             long currentStartTime = ProcessStat.getStartTime(pid);
-            if (currentStartTime > 0L && currentStartTime != action.startTime)
+            if (currentStartTime <= 0L)
+                return "无法确认进程 " + pid + " 的身份，请刷新进程列表后重试";
+            if (currentStartTime != action.startTime)
                 return "进程 " + pid + " 已经重启 (pid 被复用), 请刷新后重试";
         }
 
@@ -720,13 +724,16 @@ public final class RuntimeStateService {
             return "进程 " + pid + " 已经退出";
         if (action.startTime > 0L) {
             long currentStartTime = ProcessStat.getStartTime(pid);
-            if (currentStartTime > 0L && currentStartTime != action.startTime)
+            if (currentStartTime <= 0L)
+                return "无法确认进程 " + pid + " 的身份，请刷新进程列表后重试";
+            if (currentStartTime != action.startTime)
                 return "进程 " + pid + " 已经重启 (pid 被复用), 请刷新后重试";
         }
         if (!target.isFrozen())
             return "进程 " + pid + " 当前没有冻结";
 
-        FreezerService.thawProcess(target);
+        if (!FreezerService.thawProcess(target))
+            return "解冻失败，进程仍保持冻结状态: " + pid;
         // 解冻后如果不再「全部冻结」, 这里会补上报 unfrozen.
         FreezerService.updateReportedState(appRecord);
 
