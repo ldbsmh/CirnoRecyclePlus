@@ -19,14 +19,14 @@ configure<ApplicationExtension> {
         applicationId = "com.flyingr.cirnorecycle"
         minSdk = 31
         targetSdk = 36
-        versionCode = 27
+        versionCode = 28
         // v1.7: 网速阈值豁免、豁免项下放给用户、悬浮底栏（可切回旧样式）、
         // 修复切回已冻结应用画面卡死、列表显示内存占用、millet 假成功修正.
         // v2.0.1: 紧急公告全屏通知、系统软件全部可见、冻结选项默认关、设置页搜索输入法修复.
         // v2.0.2: 修复普通公告不显示、系统软件冻结开关自动关闭（开关不落盘 + 冻结侧不读开关）.
         // v2.1-beta: 装完之后可强制忽略内置保护规则（map 布尔, 含硬保护名单）、
         //            修复系统锁内 cgroup 写入 / PMS 查询导致的 watchdog 死锁.
-        versionName = "2.8-beta"
+        versionName = "2.9-beta"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

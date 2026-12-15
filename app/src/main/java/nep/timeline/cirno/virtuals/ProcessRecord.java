@@ -135,6 +135,10 @@ public class ProcessRecord {
         return freezerOperationState.isVerificationPending();
     }
 
+    public int coalesceFreezerOperationIfPending(int requestedState) {
+        return freezerOperationState.coalesceSamePendingOperation(requestedState);
+    }
+
     public int getRequestedKernelFreezeState() {
         return freezerOperationState.getRequestedState();
     }

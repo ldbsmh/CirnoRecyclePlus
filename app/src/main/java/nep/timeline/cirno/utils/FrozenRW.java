@@ -214,6 +214,20 @@ public class FrozenRW {
                 return identity;
             }
 
+            // 同方向请求在核验窗口内合并：多个 Activity/Binder/配置 Hook 可能在很短时间
+            // 内重复要求 THAW。重复写入会不断递增 seq，使前一次有效核验全部变成 stale，
+            // 形成请求风暴。复用当前 token 和已排队核验，不重复写 cgroup。
+            int coalesced = record.coalesceFreezerOperationIfPending(state);
+            if (coalesced > 0) {
+                // 每个核验窗口只记一条合并日志，避免把请求风暴转化为日志风暴。
+                if (coalesced == 1) {
+                    Log.d("cgroup 同方向请求已合并: op=" + (state == 0 ? "THAW" : "FREEZE")
+                            + " uid=" + uid + " pid=" + pid
+                            + " seq=" + record.getFreezerOperationSequence());
+                }
+                return OperationResult.WRITE_ACCEPTED;
+            }
+
             // token 与写入在同一临界区内分配；后续相反操作会使旧核验任务失效。
             long operationToken = record.nextFreezerOperationToken(state);
             boolean success = writeFrozen(uid, pid, state);

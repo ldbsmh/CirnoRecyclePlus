@@ -17,6 +17,7 @@ public final class FreezerOperationState {
     private int confirmedState = UNKNOWN;
     private long confirmedSequence = -1L;
     private boolean verificationPending;
+    private int coalescedRequestCount;
 
     /** Begin a new FREEZE (1) or THAW (0) request and invalidate older confirmations. */
     public synchronized long begin(int state) {
@@ -25,6 +26,7 @@ public final class FreezerOperationState {
         sequence++;
         requestedState = state;
         verificationPending = true;
+        coalescedRequestCount = 0;
         return sequence;
     }
 
@@ -76,6 +78,22 @@ public final class FreezerOperationState {
         if (requestedState == THAWED)
             return confirmedSequence != sequence || confirmedState != THAWED;
         return confirmedState == FROZEN;
+    }
+
+    /**
+     * Merge an identical request into the active verification window.
+     *
+     * @return the number of duplicate requests merged into the current operation, or 0 if
+     *         this request cannot be merged.
+     */
+    public synchronized int coalesceSamePendingOperation(int state) {
+        if (!verificationPending || requestedState != state)
+            return 0;
+        return ++coalescedRequestCount;
+    }
+
+    public synchronized int getCoalescedRequestCount() {
+        return coalescedRequestCount;
     }
 
     public synchronized boolean isVerificationPending() {

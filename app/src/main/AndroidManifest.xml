@@ -24,7 +24,7 @@
             android:value="flyingr" />
         <meta-data
             android:name="com.flyingr.version"
-            android:value="2.8-beta" />
+            android:value="2.9-beta" />
 
         <activity
             android:name=".ApplicationActivity"

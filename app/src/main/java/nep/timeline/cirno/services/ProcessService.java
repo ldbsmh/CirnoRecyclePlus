@@ -16,7 +16,7 @@ public class ProcessService {
 
     static {
         // 用于真机日志确认实际加载的源码版本，避免把旧 APK 的日志误判为新补丁失效。
-        Log.i("CIRNO_R2_9_BUILD_MARKER: kernel-confirmed UID aggregation, startup retry quieting, and PID starttime recovery enabled");
+        Log.i("CIRNO_R3_0_BUILD_MARKER: same-direction pending freezer requests coalesced to prevent verification supersession storms");
     }
 
     public static ProcessRecord addProcessRecord(Object record) {

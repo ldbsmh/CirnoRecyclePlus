@@ -82,4 +82,43 @@ public class FreezerOperationStateTest {
         assertTrue(state.confirm(token, FreezerOperationState.FROZEN));
         assertFalse(state.needsThaw());
     }
+
+    @Test
+    public void identicalPendingOperationCanBeCoalesced() {
+        FreezerOperationState state = new FreezerOperationState();
+        long first = state.begin(FreezerOperationState.THAWED);
+
+        assertEquals(1, state.coalesceSamePendingOperation(FreezerOperationState.THAWED));
+        assertEquals(0, state.coalesceSamePendingOperation(FreezerOperationState.FROZEN));
+        assertEquals(first, state.getSequence());
+
+        // Repeated same-direction requests must not allocate a new sequence.
+        assertEquals(2, state.coalesceSamePendingOperation(FreezerOperationState.THAWED));
+        assertEquals(first, state.getSequence());
+    }
+
+    @Test
+    public void oppositeOperationIsNotCoalesced() {
+        FreezerOperationState state = new FreezerOperationState();
+        state.begin(FreezerOperationState.THAWED);
+
+        assertEquals(0, state.coalesceSamePendingOperation(FreezerOperationState.FROZEN));
+        long freeze = state.begin(FreezerOperationState.FROZEN);
+        assertEquals(1, state.coalesceSamePendingOperation(FreezerOperationState.FROZEN));
+        assertEquals(0, state.coalesceSamePendingOperation(FreezerOperationState.THAWED));
+        assertEquals(freeze, state.getSequence());
+    }
+
+    @Test
+    public void exhaustedVerificationCanBeRetried() {
+        FreezerOperationState state = new FreezerOperationState();
+        long thaw = state.begin(FreezerOperationState.THAWED);
+        assertTrue(state.verificationExhausted(thaw));
+        assertEquals(0, state.coalesceSamePendingOperation(FreezerOperationState.THAWED));
+
+        long retry = state.begin(FreezerOperationState.THAWED);
+        assertTrue(retry > thaw);
+        assertEquals(1, state.coalesceSamePendingOperation(FreezerOperationState.THAWED));
+    }
+
 }
