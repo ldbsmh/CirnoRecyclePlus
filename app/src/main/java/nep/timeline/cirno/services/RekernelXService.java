@@ -203,7 +203,7 @@ public class RekernelXService {
         boolean hasFrozenState = false;
         for (AppRecord appRecord : appRecords) {
             if (appRecord != null && (appRecord.isFrozen() || appRecord.isReportedFrozen()
-                    || FreezerService.hasFrozenProcess(appRecord))) {
+                    || FreezerService.hasFrozenOrPendingThawProcess(appRecord))) {
                 hasFrozenState = true;
                 break;
             }
@@ -245,7 +245,7 @@ public class RekernelXService {
                 continue;
             // 只对当前确实冻结的应用解冻; 没冻结的应用收到包不需要任何动作,
             // 否则会不断往 FreezerHandler 塞「重新安排冻结」消息.
-            if (!appRecord.isFrozen() && !FreezerService.hasFrozenProcess(appRecord))
+            if (!appRecord.isFrozen() && !FreezerService.hasFrozenOrPendingThawProcess(appRecord))
                 continue;
             String packageName = appRecord.getPackageName();
             Log.i("RekernelX: " + packageName + " 收到入站网络包 ("

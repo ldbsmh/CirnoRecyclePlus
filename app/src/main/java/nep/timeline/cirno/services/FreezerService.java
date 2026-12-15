@@ -184,6 +184,13 @@ public class FreezerService {
         for (ProcessRecord processRecord : appRecord.getProcessRecords()) {
             if (processRecord == null || processRecord.isDeathProcess())
                 continue;
+            if (processRecord.needsKernelThaw()) {
+                allFrozen = false;
+                Log.d("跳过自动冻结：等待内核解冻确认 " + processRecord.getProcessName()
+                        + " pid=" + processRecord.getPid()
+                        + " seq=" + processRecord.getFreezerOperationSequence());
+                continue;
+            }
             if (processRecord.isFrozen())
                 continue;
 
@@ -380,12 +387,17 @@ public class FreezerService {
         boolean anyThawed = false;
 
         for (ProcessRecord processRecord : appRecord.getProcessRecords()) {
-            if (processRecord == null || processRecord.isDeathProcess() || !processRecord.isFrozen())
+            if (processRecord == null || processRecord.isDeathProcess()
+                    || (!processRecord.isFrozen() && !processRecord.needsKernelThaw()))
                 continue;
 
             FrozenRW.OperationResult result = FrozenRW.thaw(processRecord);
             if (result == FrozenRW.OperationResult.WRITE_ACCEPTED
-                    || result == FrozenRW.OperationResult.PROCESS_GONE) {
+                    || result == FrozenRW.OperationResult.PROCESS_GONE
+                    || result == FrozenRW.OperationResult.IDENTITY_MISMATCH) {
+                if (result == FrozenRW.OperationResult.PROCESS_GONE
+                        || result == FrozenRW.OperationResult.IDENTITY_MISMATCH)
+                    processRecord.invalidateFreezerOperations();
                 processRecord.setFrozen(false);
                 processRecord.setManuallyFrozen(false);
                 anyThawed = true;
@@ -414,7 +426,8 @@ public class FreezerService {
     /** 手动冻结单个进程 (调用方负责更新整应用冻结标记). */
     public static boolean freezeProcess(ProcessRecord processRecord) {
         synchronized (LOCK) {
-            if (processRecord == null || processRecord.isDeathProcess() || processRecord.isFrozen())
+            if (processRecord == null || processRecord.isDeathProcess()
+                    || processRecord.isFrozen() || processRecord.needsKernelThaw())
                 return false;
             FrozenRW.OperationResult result = FrozenRW.freeze(processRecord);
             if (result != FrozenRW.OperationResult.WRITE_ACCEPTED) {
@@ -431,15 +444,20 @@ public class FreezerService {
     /** 手动解冻单个进程 (调用方负责更新整应用冻结标记). */
     public static boolean thawProcess(ProcessRecord processRecord) {
         synchronized (LOCK) {
-            if (processRecord == null || processRecord.isDeathProcess() || !processRecord.isFrozen())
+            if (processRecord == null || processRecord.isDeathProcess()
+                    || (!processRecord.isFrozen() && !processRecord.needsKernelThaw()))
                 return false;
             FrozenRW.OperationResult result = FrozenRW.thaw(processRecord);
             if (result != FrozenRW.OperationResult.WRITE_ACCEPTED
-                    && result != FrozenRW.OperationResult.PROCESS_GONE) {
+                    && result != FrozenRW.OperationResult.PROCESS_GONE
+                    && result != FrozenRW.OperationResult.IDENTITY_MISMATCH) {
                 Log.w("单进程解冻失败，保留冻结标记: " + processRecord.getProcessName()
                         + " pid=" + processRecord.getPid() + " result=" + result);
                 return false;
             }
+            if (result == FrozenRW.OperationResult.PROCESS_GONE
+                    || result == FrozenRW.OperationResult.IDENTITY_MISMATCH)
+                processRecord.invalidateFreezerOperations();
             processRecord.setFrozen(false);
             processRecord.setManuallyFrozen(false);
             return true;
@@ -465,6 +483,14 @@ public class FreezerService {
     private static void reconcileLocked(AppRecord appRecord) {
         if (appRecord == null || appRecord.getPackageName() == null)
             return;
+
+        // 上一次 THAW 已写入但内核尚未确认，或确认窗口耗尽仍读到 frozen：
+        // 不能因 Java frozen 标记已提前清除而误认为进程完全解冻，更不能反向提交 FREEZE。
+        if (hasPendingKernelThawProcess(appRecord)) {
+            Log.w(appRecord.getPackageNameWithUser() + " 存在未确认的内核解冻，reconcile 重试");
+            thawLocked(appRecord);
+            return;
+        }
 
         // 系统应用 / 输入法 / 内置保护应用: 任何情况下都不允许保留冻结进程.
         if (appRecord.isProtected()) {
@@ -533,7 +559,11 @@ public class FreezerService {
 
             FrozenRW.OperationResult result = FrozenRW.thaw(processRecord);
             if (result == FrozenRW.OperationResult.WRITE_ACCEPTED
-                    || result == FrozenRW.OperationResult.PROCESS_GONE) {
+                    || result == FrozenRW.OperationResult.PROCESS_GONE
+                    || result == FrozenRW.OperationResult.IDENTITY_MISMATCH) {
+                if (result == FrozenRW.OperationResult.PROCESS_GONE
+                        || result == FrozenRW.OperationResult.IDENTITY_MISMATCH)
+                    processRecord.invalidateFreezerOperations();
                 processRecord.setFrozen(false);
                 processRecord.setManuallyFrozen(false);
                 Log.i(appRecord.getPackageNameWithUser() + " 进程规则已排除 " + processRecord.getProcessName() + ", 解冻");
@@ -552,6 +582,30 @@ public class FreezerService {
     public static boolean hasFrozenProcess(AppRecord appRecord) {
         for (ProcessRecord processRecord : appRecord.getProcessRecords()) {
             if (processRecord != null && !processRecord.isDeathProcess() && processRecord.isFrozen())
+                return true;
+        }
+        return false;
+    }
+
+    /** 是否有已冻结进程，或存在尚未得到内核 THAWED 确认的进程。 */
+    public static boolean hasFrozenOrPendingThawProcess(AppRecord appRecord) {
+        if (appRecord == null)
+            return false;
+        for (ProcessRecord processRecord : appRecord.getProcessRecords()) {
+            if (processRecord == null || processRecord.isDeathProcess())
+                continue;
+            if (processRecord.isFrozen() || processRecord.needsKernelThaw())
+                return true;
+        }
+        return false;
+    }
+
+    private static boolean hasPendingKernelThawProcess(AppRecord appRecord) {
+        if (appRecord == null)
+            return false;
+        for (ProcessRecord processRecord : appRecord.getProcessRecords()) {
+            if (processRecord != null && !processRecord.isDeathProcess()
+                    && processRecord.needsKernelThaw())
                 return true;
         }
         return false;
@@ -867,12 +921,17 @@ public class FreezerService {
 
         boolean anyThawed = false;
         for (ProcessRecord processRecord : appRecord.getProcessRecords()) {
-            if (processRecord == null || processRecord.isDeathProcess() || !processRecord.isFrozen())
+            if (processRecord == null || processRecord.isDeathProcess()
+                    || (!processRecord.isFrozen() && !processRecord.needsKernelThaw()))
                 continue;
             // 只写 cgroup.freeze=0, 这是「进程能不能响应 resume 事务」的唯一关键动作.
             FrozenRW.OperationResult result = FrozenRW.thaw(processRecord);
             if (result == FrozenRW.OperationResult.WRITE_ACCEPTED
-                    || result == FrozenRW.OperationResult.PROCESS_GONE) {
+                    || result == FrozenRW.OperationResult.PROCESS_GONE
+                    || result == FrozenRW.OperationResult.IDENTITY_MISMATCH) {
+                if (result == FrozenRW.OperationResult.PROCESS_GONE
+                        || result == FrozenRW.OperationResult.IDENTITY_MISMATCH)
+                    processRecord.invalidateFreezerOperations();
                 processRecord.setFrozen(false);
                 processRecord.setManuallyFrozen(false);
                 anyThawed = true;
@@ -912,7 +971,7 @@ public class FreezerService {
                 appRecord.resetChildReapState();
             }
             if (AppConfigs.isFreezeEnabled(appRecord.getPackageName(), appRecord.getUserId())
-                    && !hasFrozenProcess(appRecord))
+                    && !hasFrozenOrPendingThawProcess(appRecord))
                 FreezerHandler.sendFreezeMessageIgnoreMessages(appRecord, interval);
         }
         Log.d(appRecord.getPackageNameWithUser() + " " + reason + " (快速解冻)");

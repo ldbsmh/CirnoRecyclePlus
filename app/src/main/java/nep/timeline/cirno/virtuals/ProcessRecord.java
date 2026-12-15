@@ -2,7 +2,6 @@ package nep.timeline.cirno.virtuals;
 
 import android.content.pm.ApplicationInfo;
 
-import java.util.concurrent.atomic.AtomicLong;
 
 import lombok.AccessLevel;
 import lombok.Getter;
@@ -11,6 +10,7 @@ import nep.timeline.cirno.entity.AppRecord;
 import nep.timeline.cirno.reflect.CakeReflection;
 import nep.timeline.cirno.services.AppService;
 import nep.timeline.cirno.utils.ProcessStat;
+import nep.timeline.cirno.utils.FreezerOperationState;
 
 @Getter
 public class ProcessRecord {
@@ -40,8 +40,8 @@ public class ProcessRecord {
     /** 进程启动时间缓存: -2 表示还没读过; 同一个进程生命周期内不会变, 读一次就够. */
     @Getter(AccessLevel.NONE)
     private volatile long startTimeCache = -2L;
-    /** 每次 cgroup 写入递增，阻止旧的异步核验覆盖 / 误报较新的冻结操作。 */
-    private final AtomicLong freezerOperationSequence = new AtomicLong();
+    /** 每个进程独立记录「请求状态」与「内核确认状态」，两者不能混为一谈。 */
+    private final FreezerOperationState freezerOperationState = new FreezerOperationState();
 
     public ProcessRecord(Object instance) {
         this.instance = instance;
@@ -81,12 +81,53 @@ public class ProcessRecord {
         return getPid() <= 0;
     }
 
-    public long nextFreezerOperationToken() {
-        return freezerOperationSequence.incrementAndGet();
+    public long nextFreezerOperationToken(int requestedState) {
+        return freezerOperationState.begin(requestedState);
     }
 
     public boolean isCurrentFreezerOperation(long token) {
-        return freezerOperationSequence.get() == token;
+        return freezerOperationState.isCurrent(token);
+    }
+
+    public boolean confirmKernelFreezerState(long token, int observedState) {
+        return freezerOperationState.confirm(token, observedState);
+    }
+
+    public boolean markFreezerWriteFailed(long token) {
+        return freezerOperationState.writeFailed(token);
+    }
+
+    public boolean markFreezerVerificationExhausted(long token) {
+        return freezerOperationState.verificationExhausted(token);
+    }
+
+    public boolean needsKernelThaw() {
+        return freezerOperationState.needsThaw();
+    }
+
+    public boolean isKernelVerificationPending() {
+        return freezerOperationState.isVerificationPending();
+    }
+
+    public int getRequestedKernelFreezeState() {
+        return freezerOperationState.getRequestedState();
+    }
+
+    public int getConfirmedKernelFreezeState() {
+        return freezerOperationState.getConfirmedState();
+    }
+
+    public long getFreezerOperationSequence() {
+        return freezerOperationState.getSequence();
+    }
+
+    public long getConfirmedFreezerOperationSequence() {
+        return freezerOperationState.getConfirmedSequence();
+    }
+
+    /** Process removal invalidates delayed verification callbacks before PID reuse can occur. */
+    public void invalidateFreezerOperations() {
+        freezerOperationState.invalidate();
     }
 
     public AppRecord getAppRecord() {

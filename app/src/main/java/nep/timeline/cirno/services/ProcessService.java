@@ -16,7 +16,7 @@ public class ProcessService {
 
     static {
         // 用于真机日志确认实际加载的源码版本，避免把旧 APK 的日志误判为新补丁失效。
-        Log.i("CIRNO_R2_5_BUILD_MARKER: Binder target PID validation and isolated UID resolution enabled");
+        Log.i("CIRNO_R2_7_BUILD_MARKER: kernel confirmation ledger and stale operation invalidation enabled");
     }
 
     public static ProcessRecord addProcessRecord(Object record) {
@@ -38,6 +38,8 @@ public class ProcessService {
                     processRecord.getProcessName(), k -> new ConcurrentHashMap<>());
             oldRecord = records.put(processRecord.getRunningUid(), processRecord);
             if (oldRecord != null) {
+                // 新进程替换旧记录时，使旧记录上的延迟 cgroup 核验立即失效。
+                oldRecord.invalidateFreezerOperations();
                 AppRecord oldAppRecord = oldRecord.getAppRecord();
                 if (oldAppRecord != null)
                     oldAppRecord.getProcessRecords().remove(oldRecord);
@@ -142,6 +144,8 @@ public class ProcessService {
                 records.put(uid, processRecord);
                 return null;
             }
+            // 记录确实从当前进程表移除后，取消所有尚未完成的内核状态核验任务。
+            processRecord.invalidateFreezerOperations();
             if (records.isEmpty())
                 PROCESS_NAME_MAP.remove(name, records);
 

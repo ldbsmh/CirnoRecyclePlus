@@ -752,3 +752,26 @@
 
 - 本项目是 Cirno 的二次修改版本，**不是原创**；上游与本文均遵循 **GPL-3.0**。
 - 免费发布，不会以任何方式强制收费。
+
+
+## v2.5-beta — 2026-12-15
+
+> **测试版（pre-release）**，APK `versionCode=24`、`versionName=2.5-beta`；主模块 `versionCode=25000`。
+
+- 新增按 `ProcessRecord` 对象粒度的 cgroup 操作串行化。
+- 将 PID 身份复核、操作序号分配和 `cgroup.freeze` 写入放入同一临界区，避免常规冻结与 WMS/AMS 无锁快速解冻并发时出现旧写入后提交。
+- 新增 `cgroup 状态请求已提交` 日志，包含 FREEZE/THAW、UID、PID 和操作序号；异步 `cgroup.events` 核验继续只做确认，不在系统关键锁内等待。
+- 构建标记更新为 `R2.6-20261215-D`。
+- 本版本尚未完成 Android 构建和真机验证。
+
+
+## v2.6-beta — 2026-12-15
+
+> **测试版（pre-release）**，APK `versionCode=25`、`versionName=2.6-beta`；主模块 `versionCode=26000`。构建标记：`R2.7-20261215-E`。
+
+- 新增每进程 freezer operation ledger，分离最新请求状态与最后一次内核确认状态。
+- cgroup.events 确认前后均检查操作序号；旧核验任务不得确认或覆盖更新操作。
+- 内核 THAW 未确认时，Binder / Activity 唤醒路径仍将其视为待解冻状态；周期 reconcile 可重试 THAW。
+- 自动冻结遇到未确认 THAW 时跳过，避免在解冻未完成时反向提交 FREEZE。
+- 进程记录移除或被新 PID 替换时，立即使旧记录上的延迟核验任务失效。
+- 新增纯 Java 状态账本回归测试。

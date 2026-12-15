@@ -110,29 +110,47 @@ public class FrozenRW {
         final int[] attempt = new int[] { 0 };
         check[0] = () -> {
             // 同一 ProcessRecord 在核验窗口内又发生了相反操作：丢弃旧任务，避免误报竞态。
-            if (!record.isCurrentFreezerOperation(operationToken))
+            if (!record.isCurrentFreezerOperation(operationToken)) {
+                Log.d("cgroup 状态核验丢弃旧操作: op=" + operation + " pid=" + record.getPid()
+                        + " seq=" + operationToken + " currentSeq=" + record.getFreezerOperationSequence());
                 return;
+            }
             attempt[0]++;
             KernelState actual = readKernelState(record);
+            // 读取 cgroup.events 期间可能有新的相反操作提交；确认前再次校验 token，
+            // 并由 ProcessRecord 内部状态账本做最终原子校验，防止旧读数覆盖新请求。
+            if (!record.isCurrentFreezerOperation(operationToken)) {
+                Log.d("cgroup 状态核验读取期间操作已更新: op=" + operation + " pid=" + record.getPid()
+                        + " seq=" + operationToken + " currentSeq=" + record.getFreezerOperationSequence());
+                return;
+            }
             boolean matched = expectedState == 1
                     ? actual == KernelState.FROZEN
                     : actual == KernelState.THAWED;
             if (matched) {
-                Log.d("cgroup 内核状态已确认: op=" + operation + " uid=" + record.getRunningUid()
-                        + " pid=" + record.getPid() + " attempt=" + attempt[0]);
+                if (record.confirmKernelFreezerState(operationToken, expectedState)) {
+                    Log.d("cgroup 内核状态已确认: op=" + operation + " uid=" + record.getRunningUid()
+                            + " pid=" + record.getPid() + " seq=" + operationToken
+                            + " attempt=" + attempt[0]);
+                } else {
+                    Log.d("cgroup 状态核验确认时操作已过期: op=" + operation + " pid=" + record.getPid()
+                            + " seq=" + operationToken);
+                }
                 return;
             }
             if (actual == KernelState.PROCESS_GONE || actual == KernelState.IDENTITY_MISMATCH) {
+                record.markFreezerVerificationExhausted(operationToken);
                 Log.w("cgroup 状态核验终止: op=" + operation + " pid=" + record.getPid()
-                        + " result=" + actual);
+                        + " seq=" + operationToken + " result=" + actual);
                 return;
             }
             if (attempt[0] < delays.length) {
                 FreezerHandler.handler.postDelayed(check[0], delays[attempt[0]]);
                 return;
             }
+            record.markFreezerVerificationExhausted(operationToken);
             Log.w("cgroup 状态核验未匹配: op=" + operation + " uid=" + record.getRunningUid()
-                    + " pid=" + record.getPid() + " expected=" + expectedState
+                    + " pid=" + record.getPid() + " seq=" + operationToken + " expected=" + expectedState
                     + " actual=" + actual + " attempts=" + attempt[0]);
         };
         FreezerHandler.handler.postDelayed(check[0], delays[0]);
@@ -166,29 +184,46 @@ public class FrozenRW {
     private static OperationResult writeForRecord(ProcessRecord record, int state) {
         if (record == null)
             return OperationResult.PROCESS_GONE;
-        int pid = record.getPid();
-        int uid = record.getRunningUid();
-        if (pid <= 0 || record.isDeathProcess())
-            return OperationResult.PROCESS_GONE;
-        long expectedStart = record.getStartTime();
-        long actualStart = ProcessStat.getStartTime(pid);
-        OperationResult identity = classifyIdentity(expectedStart, actualStart);
-        if (identity != OperationResult.IDENTITY_MATCHED) {
-            if (identity == OperationResult.IDENTITY_MISMATCH) {
-                Log.w("拒绝操作已复用 PID: uid=" + uid + " pid=" + pid
-                        + " expectedStart=" + expectedStart + " actualStart=" + actualStart);
+
+        /*
+         * FreezerService 的常规路径持有全局 LOCK，但 Activity/WMS 快速解冻路径刻意不拿该锁。
+         * 因此同一 ProcessRecord 可能同时收到 freeze 与 thaw。只用 operationToken 取消旧核验
+         * 并不能阻止旧的 cgroup 写入在新写入之后落地。以记录对象为粒度串行化「身份检查 +
+         * cgroup 写入 + 核验 token 分配」，保证同一记录最后发出的状态请求顺序明确。
+         *
+         * 不在此锁内执行 Binder 调用或等待内核状态；cgroup.events 仍由 FreezerHandler 异步读取。
+         */
+        synchronized (record) {
+            int pid = record.getPid();
+            int uid = record.getRunningUid();
+            if (pid <= 0 || record.isDeathProcess())
+                return OperationResult.PROCESS_GONE;
+
+            long expectedStart = record.getStartTime();
+            long actualStart = ProcessStat.getStartTime(pid);
+            OperationResult identity = classifyIdentity(expectedStart, actualStart);
+            if (identity != OperationResult.IDENTITY_MATCHED) {
+                if (identity == OperationResult.IDENTITY_MISMATCH) {
+                    Log.w("拒绝操作已复用 PID: uid=" + uid + " pid=" + pid
+                            + " expectedStart=" + expectedStart + " actualStart=" + actualStart);
+                }
+                return identity;
             }
-            return identity;
+
+            // token 与写入在同一临界区内分配；后续相反操作会使旧核验任务失效。
+            long operationToken = record.nextFreezerOperationToken(state);
+            boolean success = writeFrozen(uid, pid, state);
+            if (!success) {
+                record.markFreezerWriteFailed(operationToken);
+                Log.w((state == 0 ? "解冻" : "冻结") + " cgroup 写入失败: uid=" + uid + " pid=" + pid
+                        + " seq=" + operationToken);
+                return OperationResult.WRITE_FAILED;
+            }
+            Log.d("cgroup 状态请求已提交: op=" + (state == 0 ? "THAW" : "FREEZE")
+                    + " uid=" + uid + " pid=" + pid + " seq=" + operationToken);
+            scheduleKernelVerification(record, state, operationToken);
+            return OperationResult.WRITE_ACCEPTED;
         }
-        // 在写入前取得序号；后续操作会使旧核验任务失效。
-        long operationToken = record.nextFreezerOperationToken();
-        boolean success = writeFrozen(uid, pid, state);
-        if (!success) {
-            Log.w((state == 0 ? "解冻" : "冻结") + " cgroup 写入失败: uid=" + uid + " pid=" + pid);
-            return OperationResult.WRITE_FAILED;
-        }
-        scheduleKernelVerification(record, state, operationToken);
-        return OperationResult.WRITE_ACCEPTED;
     }
 
 }
