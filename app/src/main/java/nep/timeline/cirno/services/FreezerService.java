@@ -20,6 +20,7 @@ import nep.timeline.cirno.threads.Handlers;
 import nep.timeline.cirno.utils.FilePickerGuard;
 import nep.timeline.cirno.utils.ForceAppStandbyListener;
 import nep.timeline.cirno.utils.FrozenRW;
+import nep.timeline.cirno.utils.FreezerRetryState;
 import nep.timeline.cirno.utils.NetworkProxyGuard;
 import nep.timeline.cirno.virtuals.ProcessRecord;
 
@@ -391,6 +392,9 @@ public class FreezerService {
                     || (!processRecord.isFrozen() && !processRecord.needsKernelThaw()))
                 continue;
 
+            // Explicit foreground/manual/configuration thaw is a fresh recovery signal and may
+            // bypass a previously exhausted periodic retry budget.
+            processRecord.resetThawRetry();
             FrozenRW.OperationResult result = FrozenRW.thaw(processRecord);
             if (result == FrozenRW.OperationResult.WRITE_ACCEPTED
                     || result == FrozenRW.OperationResult.PROCESS_GONE
@@ -447,6 +451,7 @@ public class FreezerService {
             if (processRecord == null || processRecord.isDeathProcess()
                     || (!processRecord.isFrozen() && !processRecord.needsKernelThaw()))
                 return false;
+            processRecord.resetThawRetry();
             FrozenRW.OperationResult result = FrozenRW.thaw(processRecord);
             if (result != FrozenRW.OperationResult.WRITE_ACCEPTED
                     && result != FrozenRW.OperationResult.PROCESS_GONE
@@ -487,8 +492,7 @@ public class FreezerService {
         // 上一次 THAW 已写入但内核尚未确认，或确认窗口耗尽仍读到 frozen：
         // 不能因 Java frozen 标记已提前清除而误认为进程完全解冻，更不能反向提交 FREEZE。
         if (hasPendingKernelThawProcess(appRecord)) {
-            Log.w(appRecord.getPackageNameWithUser() + " 存在未确认的内核解冻，reconcile 重试");
-            thawLocked(appRecord);
+            retryPendingKernelThawsLocked(appRecord);
             return;
         }
 
@@ -598,6 +602,65 @@ public class FreezerService {
                 return true;
         }
         return false;
+    }
+
+    /**
+     * Reconcile-only recovery path. Unlike user/foreground wake paths, periodic reconciliation
+     * uses a per-process-identity bounded backoff so a permanently failing cgroup write cannot
+     * create a 2-second retry storm. A new foreground/manual thaw still uses thawLocked directly.
+     */
+    private static void retryPendingKernelThawsLocked(AppRecord appRecord) {
+        long now = SystemClock.elapsedRealtime();
+        boolean retryScheduled = false;
+        for (ProcessRecord processRecord : appRecord.getProcessRecords()) {
+            if (processRecord == null || processRecord.isDeathProcess()
+                    || !processRecord.needsKernelThaw())
+                continue;
+
+            FreezerRetryState.Decision decision = processRecord.acquireThawRetry(now);
+            if (decision == FreezerRetryState.Decision.WAIT) {
+                Log.d("THAW 恢复退避中: " + processRecord.getProcessName()
+                        + " pid=" + processRecord.getPid()
+                        + " attempts=" + processRecord.getThawRetryAttempts()
+                        + " nextAt=" + processRecord.getNextThawRetryAtMs());
+                retryScheduled = true;
+                continue;
+            }
+            if (decision == FreezerRetryState.Decision.EXHAUSTED) {
+                if (processRecord.claimThawRetryExhaustionLog()) {
+                    Log.e("THAW 恢复重试耗尽，等待显式唤醒或进程生命周期变化: "
+                            + processRecord.getProcessName() + " pid=" + processRecord.getPid()
+                            + " attempts=" + processRecord.getThawRetryAttempts());
+                }
+                continue;
+            }
+
+            FrozenRW.OperationResult result = FrozenRW.thaw(processRecord);
+            if (result == FrozenRW.OperationResult.PROCESS_GONE
+                    || result == FrozenRW.OperationResult.IDENTITY_MISMATCH) {
+                processRecord.invalidateFreezerOperations();
+                processRecord.setFrozen(false);
+                processRecord.setManuallyFrozen(false);
+                Log.w("THAW 恢复因进程身份失效而终止: pid=" + processRecord.getPid()
+                        + " result=" + result);
+            } else if (result == FrozenRW.OperationResult.WRITE_ACCEPTED) {
+                processRecord.setFrozen(false);
+                processRecord.setManuallyFrozen(false);
+                Log.w("THAW 恢复请求已提交，等待内核确认: pid=" + processRecord.getPid()
+                        + " seq=" + processRecord.getFreezerOperationSequence()
+                        + " attempt=" + processRecord.getThawRetryAttempts());
+                retryScheduled = true;
+            } else {
+                Log.e("THAW 恢复写入失败: pid=" + processRecord.getPid()
+                        + " result=" + result
+                        + " attempt=" + processRecord.getThawRetryAttempts());
+                retryScheduled = true;
+            }
+        }
+
+        syncReportedStateLocked(appRecord);
+        if (retryScheduled)
+            Log.d(appRecord.getPackageNameWithUser() + " THAW 恢复仍在退避/核验流程中");
     }
 
     private static boolean hasPendingKernelThawProcess(AppRecord appRecord) {
@@ -924,6 +987,8 @@ public class FreezerService {
             if (processRecord == null || processRecord.isDeathProcess()
                     || (!processRecord.isFrozen() && !processRecord.needsKernelThaw()))
                 continue;
+            // 显式唤醒是新的恢复信号，不受周期 reconcile 的耗尽预算限制。
+            processRecord.resetThawRetry();
             // 只写 cgroup.freeze=0, 这是「进程能不能响应 resume 事务」的唯一关键动作.
             FrozenRW.OperationResult result = FrozenRW.thaw(processRecord);
             if (result == FrozenRW.OperationResult.WRITE_ACCEPTED

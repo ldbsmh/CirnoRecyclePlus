@@ -11,6 +11,7 @@ import nep.timeline.cirno.reflect.CakeReflection;
 import nep.timeline.cirno.services.AppService;
 import nep.timeline.cirno.utils.ProcessStat;
 import nep.timeline.cirno.utils.FreezerOperationState;
+import nep.timeline.cirno.utils.FreezerRetryState;
 
 @Getter
 public class ProcessRecord {
@@ -42,6 +43,8 @@ public class ProcessRecord {
     private volatile long startTimeCache = -2L;
     /** 每个进程独立记录「请求状态」与「内核确认状态」，两者不能混为一谈。 */
     private final FreezerOperationState freezerOperationState = new FreezerOperationState();
+    /** Bounded recovery retries for an unconfirmed THAW, scoped to this PID/starttime identity. */
+    private final FreezerRetryState thawRetryState = new FreezerRetryState();
 
     public ProcessRecord(Object instance) {
         this.instance = instance;
@@ -90,7 +93,30 @@ public class ProcessRecord {
     }
 
     public boolean confirmKernelFreezerState(long token, int observedState) {
-        return freezerOperationState.confirm(token, observedState);
+        boolean confirmed = freezerOperationState.confirm(token, observedState);
+        if (confirmed && observedState == FreezerOperationState.THAWED)
+            thawRetryState.reset();
+        return confirmed;
+    }
+
+    public FreezerRetryState.Decision acquireThawRetry(long nowMs) {
+        return thawRetryState.acquire(getPid(), getStartTime(), nowMs);
+    }
+
+    public int getThawRetryAttempts() {
+        return thawRetryState.getAttempts();
+    }
+
+    public boolean claimThawRetryExhaustionLog() {
+        return thawRetryState.claimExhaustionLog();
+    }
+
+    public long getNextThawRetryAtMs() {
+        return thawRetryState.getNextAllowedAtMs();
+    }
+
+    public void resetThawRetry() {
+        thawRetryState.reset();
     }
 
     public boolean markFreezerWriteFailed(long token) {
@@ -128,6 +154,7 @@ public class ProcessRecord {
     /** Process removal invalidates delayed verification callbacks before PID reuse can occur. */
     public void invalidateFreezerOperations() {
         freezerOperationState.invalidate();
+        thawRetryState.reset();
     }
 
     public AppRecord getAppRecord() {

@@ -775,3 +775,14 @@
 - 自动冻结遇到未确认 THAW 时跳过，避免在解冻未完成时反向提交 FREEZE。
 - 进程记录移除或被新 PID 替换时，立即使旧记录上的延迟核验任务失效。
 - 新增纯 Java 状态账本回归测试。
+
+
+## v2.7-beta — 2026-12-15
+> **测试版（pre-release）**，APK `versionCode=26`、`versionName=2.7-beta`；主模块 `versionCode=27000`。构建标记：`R2.8-20261215-F`。
+
+- THAW 失败恢复加入按 PID + `/proc/<pid>/stat` starttime 绑定的有限重试账本，避免只按 PID 或操作序号导致预算错配。
+- 周期 reconcile 使用 1s / 2s / 4s / 8s / 15s 退避，最多 5 次；耗尽后停止周期重试，等待显式唤醒/手动解冻或进程生命周期变化。
+- 内核确认 THAWED 后清空重试状态；进程身份变化、进程移除时同步清空；显式唤醒/手动解冻可绕过旧预算。
+- 新增 `FreezerRetryStateTest`，覆盖退避、预算耗尽、PID/starttime 变化、显式重置和身份不可用场景。
+- 保持 cgroup I/O 在原有 Freezer 路径执行；没有把额外 cgroup I/O 放入 AMS/WMS 快速 Hook。
+

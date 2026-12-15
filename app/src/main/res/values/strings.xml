@@ -3,6 +3,6 @@
     <string name="app_name" translatable="false">Cirno Recycle+</string>
     <string name="package_name" translatable="false">com.flyingr.cirnorecycle</string>
     <string name="app_author" translatable="false">flyingr</string>
-    <string name="app_version" translatable="false">2.6-beta</string>
+    <string name="app_version" translatable="false">2.7-beta</string>
     <string name="app_description">Cirno Recycle+ by flyingr: Android app freezer + memory reclaimer. Freezes background apps and reclaims their memory to improve device smoothness</string>
 </resources>
