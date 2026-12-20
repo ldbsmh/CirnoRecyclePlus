@@ -138,14 +138,16 @@ public class BroadcastIntentHook {
                 return;
 
             String action = intent.getAction();
-            if (!PushUtils.isPushAction(action))
+            if (!PushUtils.isWakeAction(action))
                 return;
 
             String packageName = PushUtils.packageOf(intent);
+            if (packageName == null && PushUtils.isVerificationAction(action))
+                packageName = PushUtils.packageNameOfVerificationIntent(intent);
             if (packageName == null)
                 return;
 
-            FreezerService.temporaryUnfreezeIfNeedByPackage(packageName, userIdFromArgs(args, method), "MESSAGE PUSH", PushUtils.PUSH_HOLD_MS);
+            FreezerService.temporaryUnfreezeIfNeedByPackage(packageName, userIdFromArgs(args, method), PushUtils.isVerificationAction(action) ? "安装校验" : "MESSAGE PUSH", PushUtils.PUSH_HOLD_MS);
         } catch (Throwable ignored) {
             // Hook 回调里的异常绝对不能抛回 system_server.
         }

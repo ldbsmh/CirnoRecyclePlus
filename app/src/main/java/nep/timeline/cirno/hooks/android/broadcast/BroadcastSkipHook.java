@@ -87,15 +87,21 @@ public class BroadcastSkipHook {
 
             String action = intent == null ? null : intent.getAction();
 
-            // 推送广播: 先解冻, 再取消「跳过」决定. 即使前面的 BroadcastIntentHook 没生效,
-            // 这里也能保证推送被投递到目标应用.
-            if (PushUtils.isPushAction(action)) {
+            // 推送 / 安装校验广播: 先解冻, 再取消「跳过」决定. 即使前面的 BroadcastIntentHook 没生效,
+            // 这里也能保证广播被投递到目标应用.
+            // (安装校验: PackageManager 发 PACKAGE_NEEDS_VERIFICATION 给 verifier, 冻结的 verifier
+            //  收不到这条广播 -> 没人回包 -> 安装要等 verifier_timeout, 表现为「装 APK 很慢」.)
+            if (PushUtils.isWakeAction(action)) {
                 String packageName = PushUtils.packageOf(intent);
+                // 校验广播的目标包可能要从 intent 的 data 里猜: 广播 intent 没有 component/package
+                // 时退化为「已知 verifier」——优先看 data 里的包名, 拿不到就按已注册的 verifier 包名处理.
+                if (packageName == null && PushUtils.isVerificationAction(action))
+                    packageName = PushUtils.packageNameOfVerificationIntent(intent);
                 if (packageName != null)
-                    FreezerService.temporaryUnfreezeIfNeedByPackage(packageName, userIdOf(record), "MESSAGE PUSH", PushUtils.PUSH_HOLD_MS);
+                    FreezerService.temporaryUnfreezeIfNeedByPackage(packageName, userIdOf(record), PushUtils.isVerificationAction(action) ? "安装校验" : "MESSAGE PUSH", PushUtils.PUSH_HOLD_MS);
 
                 if (callback.result != null) {
-                    Log.d("放行推送广播: " + packageName + " (系统原跳过原因: " + callback.result + ")");
+                    Log.d("放行唤醒广播: " + action + " -> " + packageName + " (系统原跳过原因: " + callback.result + ")");
                     callback.result = null;
                 }
                 return;

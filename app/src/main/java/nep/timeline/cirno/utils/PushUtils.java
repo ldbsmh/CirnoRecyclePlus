@@ -37,7 +37,45 @@ public final class PushUtils {
             "com.igexin.sdk.action.pushmanager",
     };
 
+    /**
+     * 安装校验相关 action.
+     *
+     * <p>为什么需要它们: PackageManager 在提交安装会话后, 会用
+     * {@code PACKAGE_NEEDS_VERIFICATION} 广播通知已注册的 verifier (Play 商店的
+     * {@code PackageVerificationReceiver}). 如果 verifier 的进程被冻结, 这条广播会被系统跳过
+     * (冻结 uid 的静态接收器收不到), 没人回包, 于是 PackageManager 只能等
+     * {@code verifier_timeout} (默认 17s) 超时后才继续安装 —— 表现为「装 APK 卡十几秒」.
+     *
+     * <p>和推送广播同一条处理路径: 先临时解冻目标应用并给足投递窗口, 再让系统正常派发.
+     */
+    private static final String[] WAKE_ACTIONS = {
+            "android.intent.action.PACKAGE_NEEDS_VERIFICATION",
+            "android.intent.action.INTENT_FILTER_NEEDS_VERIFICATION",
+            "android.intent.action.PACKAGE_VERIFIED",
+    };
+
     private PushUtils() {
+    }
+
+    /** 是否是安装校验类 action (需要唤醒 verifier 进程). */
+    public static boolean isVerificationAction(String action) {
+        if (action == null || action.isEmpty())
+            return false;
+        for (String wakeAction : WAKE_ACTIONS) {
+            if (wakeAction.equals(action))
+                return true;
+        }
+        return false;
+    }
+
+    /**
+     * 是否是「需要临时解冻目标应用」的广播动作: 推送类 + 安装校验类.
+     *
+     * <p>广播侧三个 hook (BroadcastIntentHook / BroadcastSkipHook / BroadcastDeliveryHook)
+     * 统一用这个判断, 保证校验广播也能像推送那样先解冻再投递.
+     */
+    public static boolean isWakeAction(String action) {
+        return isPushAction(action) || isVerificationAction(action);
     }
 
     /** 是否是推送类 action. */
@@ -67,6 +105,34 @@ public final class PushUtils {
         if (component != null)
             return component.getPackageName();
         return intent.getPackage();
+    }
+
+    /**
+     * 安装校验广播 (PACKAGE_NEEDS_VERIFICATION 等) 的目标包名.
+     *
+     * <p>这条广播没有显式 component / setPackage: 它是 PackageManager 广播给「已注册的
+     * verifier」的 (recipient 由 PackageManager 自己选出). 这里先尝试从 intent 的 data
+     * URI 里找线索 (package: 或 file: 的包名不一定可靠), 拿不到就按 Android 上最常见的
+     * 校验器 —— Play 商店 (com.android.vending) 兜底. 非 Play 的校验器 (厂商自己的)
+     * 也会在它的包进程里被唤醒, 但实践中能引起「装 APK 卡十几秒」的只有 Play 校验器.
+     */
+    public static String packageNameOfVerificationIntent(Intent intent) {
+        if (intent == null)
+            return null;
+        try {
+            // 有的 ROM 会把被校验的包名放在 extra/数据里; 能取到就用, 但不作为唯一依据.
+            String pkg = intent.getStringExtra("android.content.pm.extra.PACKAGE_NAME");
+            if (pkg != null && !pkg.isEmpty())
+                return pkg;
+        } catch (Throwable ignored) {
+        }
+        try {
+            if (intent.getData() != null && intent.getData().getScheme() != null
+                    && "package".equals(intent.getData().getScheme()))
+                return intent.getData().getSchemeSpecificPart();
+        } catch (Throwable ignored) {
+        }
+        return "com.android.vending";
     }
 
     /**

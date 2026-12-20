@@ -45,15 +45,18 @@ public class BroadcastDeliveryHook extends MethodHook {
                 if (record == null)
                     return;
 
-                // 推送广播永远不能跳过: 先解冻目标应用, 再让系统正常投递.
+                // 推送 / 安装校验广播永远不能跳过: 先解冻目标应用, 再让系统正常投递.
                 try {
                     Object intentField = CakeReflection.getObjectField(record, "intent");
                     if (intentField instanceof Intent) {
                         Intent intent = (Intent) intentField;
-                        if (PushUtils.isPushAction(intent.getAction())) {
+                        String action = intent.getAction();
+                        if (PushUtils.isWakeAction(action)) {
                             String packageName = PushUtils.packageOf(intent);
+                            if (packageName == null && PushUtils.isVerificationAction(action))
+                                packageName = PushUtils.packageNameOfVerificationIntent(intent);
                             if (packageName != null)
-                                FreezerService.temporaryUnfreezeIfNeedByPackage(packageName, PushUtils.userIdOfBroadcastRecord(record), "MESSAGE PUSH", PushUtils.PUSH_HOLD_MS);
+                                FreezerService.temporaryUnfreezeIfNeedByPackage(packageName, PushUtils.userIdOfBroadcastRecord(record), PushUtils.isVerificationAction(action) ? "安装校验" : "MESSAGE PUSH", PushUtils.PUSH_HOLD_MS);
                             return;
                         }
                     }
