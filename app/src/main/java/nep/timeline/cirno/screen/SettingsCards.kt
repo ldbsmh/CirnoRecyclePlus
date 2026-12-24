@@ -45,6 +45,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.topjohnwu.superuser.Shell
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -254,6 +255,8 @@ fun GeneralSettingsCard(
                 Text(if (checkingUpdate) "检查中…" else "立即检查")
             }
         }
+
+        DebugLogSwitchRow()
 
         HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
 
@@ -794,6 +797,72 @@ internal fun SettingsCard(
             HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
             content()
         }
+    }
+}
+
+/**
+ * 调试日志开关: 控制 GlobalSettings.debugLogEnabled.
+ *
+ * <p>默认关, 只写信息日志 (current.log); 打开后 Log.d 的调试行写 current.debug.log,
+ * 日志页切到「调试」即可查看. 写配置走 ConfigWriter + saveConfigSU (和内存设置页同一套),
+ * system_server 2 秒内热重载配置, 不用重启.
+ */
+@Composable
+private fun DebugLogSwitchRow() {
+    var enabled by remember { mutableStateOf(GlobalVars.globalSettings?.debugLogEnabled ?: false) }
+    var busy by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+
+    // 配置被别的入口 (导入备份 / 其它页面) 改过时跟一下.
+    LaunchedEffect(GlobalVars.globalSettings?.debugLogEnabled) {
+        enabled = GlobalVars.globalSettings?.debugLogEnabled ?: false
+    }
+
+    val toggle: (Boolean) -> Unit = { value -> toggleDebugLog(value, enabled, busy, scope) { ok ->
+        if (ok) enabled = value
+        busy = false
+        if (!ok) Toast.makeText(context, "保存调试日志开关失败", Toast.LENGTH_SHORT).show()
+    } }
+
+    SettingsSwitchRow(
+        title = "记录调试日志",
+        subtitle = "关闭时只记录信息 / 警告 / 错误；打开后额外把调试输出写入 current.debug.log，" +
+            "可在首页「查看日志」→「调试」查看。排查问题后再打开即可",
+        checked = enabled,
+        onCheckedChange = toggle
+    )
+}
+
+/**
+ * 写 GlobalSettings.debugLogEnabled 并保存配置; 结果在回调里返回 (true = 已保存).
+ *
+ * <p>抽成普通函数是为了让 [DebugLogSwitchRow] 的 composable 体保持简单, 也方便以后复用.
+ */
+private fun toggleDebugLog(
+    value: Boolean,
+    previous: Boolean,
+    busy: Boolean,
+    scope: CoroutineScope,
+    onDone: (Boolean) -> Unit,
+) {
+    if (busy)
+        return
+    scope.launch {
+        val ok = withContext(Dispatchers.IO) {
+            runCatching {
+                synchronized(ConfigWriter.LOCK) {
+                    val global = GlobalVars.globalSettings
+                        ?: GlobalSettings().also { GlobalVars.globalSettings = it }
+                    global.debugLogEnabled = value
+                    if (!ConfigManager.manager.saveConfigSU()) {
+                        global.debugLogEnabled = previous
+                        throw IllegalStateException("配置文件写入失败 (可能是 root 权限或磁盘问题)")
+                    }
+                }
+            }.isSuccess
+        }
+        onDone(ok)
     }
 }
 

@@ -40,4 +40,12 @@ public class GlobalSettings {
             return 0;
         return networkSpeedThresholdKbps;
     }
+
+    /**
+     * 是否记录调试档日志 (Log.d, 写进 current.debug.log).
+     *
+     * <p>默认关闭: 调试日志量大, 平时不写. 打开后日志页切到「调试」就能看到调试输出,
+     * 改完 2 秒内热重载到 system_server, 不用重启. 信息档 (current.log) 始终照常写.
+     */
+    public boolean debugLogEnabled = false;
 }

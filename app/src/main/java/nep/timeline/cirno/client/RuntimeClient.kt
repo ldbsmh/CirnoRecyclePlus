@@ -87,6 +87,56 @@ object RuntimeClient {
     }
 
     /**
+     * 读取运行日志 (与 [loadState] 一样走 root: 日志在 /data/misc/CirnoRecycle/log 下,
+     * App 进程没有权限直接读).
+     *
+     * @param lastLog 传 true 读上一次开机的 last.log (模块启动时会把旧的 current.log 轮转过去)
+     * @param debug 传 true 读调试档日志 (current.debug.log / last.debug.log), 默认信息档
+     * @param maxBytes 最多读文件末尾多少字节, 避免日志很大时把整份内容读进内存
+     * @return 日志文本; 文件不存在返回空字符串, 失败返回 null
+     */
+    fun loadLog(lastLog: Boolean = false, debug: Boolean = false, maxBytes: Int = 512 * 1024): String? {
+        return try {
+            val name = when {
+                debug && lastLog -> "last.debug.log"
+                debug -> "current.debug.log"
+                lastLog -> "last.log"
+                else -> "current.log"
+            }
+            val file = SuFile(GlobalVars.LOG_DIR, name)
+            if (!file.exists())
+                return ""
+            val text = RWUtils.readConfig(file) ?: return null
+            if (text.length > maxBytes)
+                text.substring(text.length - maxBytes)
+            else
+                text
+        } catch (t: Throwable) {
+            lastError = t.message
+            null
+        }
+    }
+
+    /**
+     * 清空运行日志 (信息档和调试档的 current / last 都清空, 文件本身删掉, 模块继续往里写).
+     *
+     * @return 是否成功
+     */
+    fun clearLog(): Boolean {
+        return try {
+            for (name in listOf("current.log", "last.log", "current.debug.log", "last.debug.log")) {
+                val file = SuFile(GlobalVars.LOG_DIR, name)
+                if (file.exists())
+                    file.delete()
+            }
+            true
+        } catch (t: Throwable) {
+            lastError = t.message
+            false
+        }
+    }
+
+    /**
      * 下发手动冻结 / 解冻操作.
      *
      * <p>为什么要合并「文件里还没执行的操作」: system_server 每 2 秒才轮询一次,

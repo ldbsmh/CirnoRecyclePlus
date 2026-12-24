@@ -31,13 +31,22 @@ public class HookInit extends XposedModule {
                 + " versionCode=" + nep.timeline.cirno.BuildConfig.VERSION_CODE);
 
         try {
-            File source = new File(GlobalVars.LOG_DIR, "current.log");
-            File dest = new File(GlobalVars.LOG_DIR, "last.log");
-            boolean delete = dest.delete();
-            boolean renameTo = source.renameTo(dest);
+            // 开机/重启时把上一次的日志轮转到 last: 信息档和调试档各轮转各的, 互不影响.
+            rotateOnStartup("current.log", "last.log");
+            rotateOnStartup("current.debug.log", "last.debug.log");
             AndroidHooks.start(classLoader);
         } catch (Throwable throwable) {
             XposedLog.e("Hook failed:", throwable);
         }
+    }
+
+    /** 把 current 文件改名为 last (旧的 last 先删掉); 文件不存在或改名失败都不算错. */
+    private static void rotateOnStartup(String currentName, String lastName) {
+        File source = new File(GlobalVars.LOG_DIR, currentName);
+        if (!source.exists())
+            return;
+        File dest = new File(GlobalVars.LOG_DIR, lastName);
+        dest.delete();
+        source.renameTo(dest);
     }
 }

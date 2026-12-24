@@ -624,7 +624,7 @@ fun SettingsScreen(
                 query, "自定义背景", "背景 壁纸 图片 渐变 透明度 压暗 图库 自定义"
             )
             val showGeneral = settingsCardMatches(
-                query, "通用设置", "通用 更新 检查更新 自动检查 网速 阈值 排序 进程 未运行"
+                query, "通用设置", "通用 更新 检查更新 自动检查 网速 阈值 排序 进程 未运行 日志 调试日志"
             )
             val showXiaomi = settingsCardMatches(
                 query, "小米 millet 兼容", "小米 millet 兼容 Greeze 冻结服务 Redmi POCO MIUI HyperOS"

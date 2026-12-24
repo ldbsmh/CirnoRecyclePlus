@@ -37,7 +37,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -49,27 +48,23 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import nep.timeline.cirno.BuildConfig
 import nep.timeline.cirno.R
-import nep.timeline.cirno.client.UpdateChecker
 import nep.timeline.cirno.runtime.RuntimeState
 
 /**
- * 首页: 大标题 + 模块状态 + 两个统计卡 + 两个胶囊按钮 + 版本号.
+ * 首页: 大标题 + 模块状态 + 统计卡 + 查看日志入口 + 版本号.
  *
  * <p>数据全部来自 MainScreen 传下来的状态 (`rootOk` / `configOk` / `runtime`);
  * 首页自己不做 root 读取和轮询, 避免和列表页重复开 root shell.
  *
- * @param updateInfo 更新信息; 首页不展示 (对话框在 MainScreen 上层统一弹), 保留参数方便以后加提示
+ * <p>原来的「打开软件列表」「检查更新」两个按钮已去掉 (软件列表在底栏 Tab 里,
+ * 检查更新在设置 → 通用设置里), 首页改为放「查看日志」入口.
  */
-@Suppress("UNUSED_PARAMETER")
 @Composable
 fun HomeScreen(
     rootOk: Boolean,
     configOk: Boolean,
     runtime: RuntimeState?,
-    updateInfo: UpdateChecker.UpdateInfo?,
-    checkingUpdate: Boolean,
-    onOpenAppList: () -> Unit,
-    onCheckUpdate: () -> Unit,
+    onOpenLogs: () -> Unit,
 ) {
     // 三态: 已激活 / 等待模块加载 (有 root 但模块还没写状态文件) / 未激活 (没有 root).
     val active = rootOk && configOk && runtime != null
@@ -206,22 +201,9 @@ fun HomeScreen(
 
         Spacer(modifier = Modifier.height(24.dp))
 
-        // 4. 主按钮: 打开软件列表.
+        // 4. 查看日志: 跳转到日志页 (实时显示 /data/misc/CirnoRecycle/log/current.log).
         Button(
-            onClick = onOpenAppList,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(52.dp),
-            shape = MaterialTheme.shapes.extraLarge,
-        ) {
-            Text("打开软件列表")
-        }
-
-        Spacer(modifier = Modifier.height(10.dp))
-
-        // 次按钮: 检查更新; 检查中显示进度圈 + 文案. 用 secondaryContainer 和主按钮区分层级.
-        Button(
-            onClick = onCheckUpdate,
+            onClick = onOpenLogs,
             modifier = Modifier
                 .fillMaxWidth()
                 .height(52.dp),
@@ -231,17 +213,7 @@ fun HomeScreen(
                 contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
             ),
         ) {
-            if (checkingUpdate) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(18.dp),
-                    strokeWidth = 2.dp,
-                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text("检查中…")
-            } else {
-                Text("检查更新")
-            }
+            Text("查看日志")
         }
 
         Spacer(modifier = Modifier.height(24.dp))

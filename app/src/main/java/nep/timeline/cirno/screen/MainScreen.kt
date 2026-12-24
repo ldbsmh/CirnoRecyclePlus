@@ -17,7 +17,6 @@ import android.content.pm.PackageManager
 import android.os.Handler
 import android.os.Looper
 import android.text.format.Formatter
-import android.widget.Toast
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
@@ -105,12 +104,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import nep.timeline.cirno.BuildConfig
 import nep.timeline.cirno.CommonConstants
 import nep.timeline.cirno.client.AppIconCache
 import nep.timeline.cirno.client.AppPrefs
 import nep.timeline.cirno.client.RuntimeClient
-import nep.timeline.cirno.client.UpdateChecker
 import nep.timeline.cirno.configs.ConfigManager
 import nep.timeline.cirno.configs.checkers.AppConfigs
 import nep.timeline.cirno.runtime.AppRuntimeState
@@ -272,9 +269,9 @@ fun MainScreen() {
     var detail by remember { mutableStateOf<AppDetailTarget?>(null) }
     var sheetApp by remember { mutableStateOf<AppEntry?>(null) }
 
-    var updateInfo by remember { mutableStateOf<UpdateChecker.UpdateInfo?>(null) }
-    var checkingUpdate by remember { mutableStateOf(false) }
     var runtime by remember { mutableStateOf<RuntimeState?>(null) }
+    // 日志页是否打开: 首页「查看日志」按钮把 detail 置空并打开它.
+    var showLogs by remember { mutableStateOf(false) }
     var backProgress by remember { mutableFloatStateOf(0f) }
     // 应用列表是否正在读取: 用来区分「还在读」和「读完了但确实没有」, 后者要给重试入口.
     var appsLoading by remember { mutableStateOf(true) }
@@ -328,20 +325,6 @@ fun MainScreen() {
         reloadPermissionsAndApps()
     }
 
-    LaunchedEffect(Unit) {
-        if (!AppPrefs.autoCheckUpdate)
-            return@LaunchedEffect
-        val now = System.currentTimeMillis()
-        if (now - AppPrefs.lastUpdateCheckAt() < 12L * 60L * 60L * 1000L)
-            return@LaunchedEffect
-
-        val result = withContext(Dispatchers.IO) {
-            runCatching { UpdateChecker.check() }.getOrNull()
-        }
-        AppPrefs.markUpdateChecked()
-        (result as? UpdateChecker.Result.Available)?.let { updateInfo = it.info }
-    }
-
     // 首页 / 底栏共用的运行时状态轮询. 打开详情页或长按面板时停掉，
     // 详情页自己有轮询，避免同时开多个 root shell.
     LaunchedEffect(rootOk.value, sheetApp, detail) {
@@ -358,44 +341,16 @@ fun MainScreen() {
         }
     }
 
-    /** 手动检查更新: 有新版弹对话框, 已是最新 / 失败用 Toast 提示 (和内存设置页同一套逻辑). */
-    fun checkUpdateNow() {
-        if (checkingUpdate)
-            return
-        checkingUpdate = true
-        scope.launch {
-            val result = runCatching {
-                withContext(Dispatchers.IO) { UpdateChecker.check() }
-            }.getOrNull()
-            checkingUpdate = false
-            when (result) {
-                is UpdateChecker.Result.Available -> updateInfo = result.info
-                is UpdateChecker.Result.UpToDate -> Toast.makeText(
-                    context,
-                    "当前已是最新版本 (v${BuildConfig.VERSION_NAME})",
-                    Toast.LENGTH_SHORT
-                ).show()
-
-                is UpdateChecker.Result.Failed -> Toast.makeText(
-                    context,
-                    "检查更新失败: ${result.message}",
-                    Toast.LENGTH_SHORT
-                ).show()
-
-                null -> Toast.makeText(context, "检查更新失败", Toast.LENGTH_SHORT).show()
-            }
-        }
-    }
-
     // 返回手势: 详情页会跟着手指进度往右移动 (Android 13+ 的预测性返回)，
     // 松手取消就弹回，完成才真正切回上一页；设置 / 软件列表页返回首页.
-    PredictiveBackHandler(enabled = detail != null || tab != MainTab.HOME) { progress ->
+    PredictiveBackHandler(enabled = detail != null || showLogs || tab != MainTab.HOME) { progress ->
         var completed = false
         try {
             progress.collect { backProgress = it.progress.coerceIn(0f, 1f) }
             completed = true
             when {
                 detail != null -> detail = null
+                showLogs -> showLogs = false
                 tab != MainTab.HOME -> {
                     tab = MainTab.HOME
                     backProgress = 0f
@@ -448,9 +403,7 @@ fun MainScreen() {
                     runtime = runtime,
                     rootOk = rootOk.value,
                     configOk = configOk.value,
-                    updateInfo = updateInfo,
-                    checkingUpdate = checkingUpdate,
-                    onCheckUpdate = { checkUpdateNow() },
+                    onOpenLogs = { detail = null; showLogs = true },
                     stateHolder = tabsStateHolder,
                     onOpenApp = { entry ->
                         // 上一次返回手势留下的 backProgress 必须归零, 否则新详情页一进来就是偏移状态.
@@ -479,6 +432,11 @@ fun MainScreen() {
         }
     }
 
+    // 日志页: 全屏覆盖在主界面之上 (和详情页 / 在线图库一样, 不单独开 Activity).
+    if (showLogs) {
+        LogScreen(onBack = { showLogs = false })
+    }
+
     sheetApp?.let { app ->
         val appLabel = appLabels[app.packageName + "#" + app.userId]
             ?: appLabels[app.packageName] ?: app.packageName
@@ -494,12 +452,6 @@ fun MainScreen() {
         }
     }
 
-    updateInfo?.let { info ->
-        UpdateAvailableDialog(
-            info = info,
-            onDismiss = { updateInfo = null }
-        )
-    }
 }
 
 /** 三页主界面：顶部（软件列表 / 设置）标题或搜索框，底部三个 Tab. */
@@ -517,9 +469,7 @@ private fun MainTabs(
     runtime: RuntimeState?,
     rootOk: Boolean,
     configOk: Boolean,
-    updateInfo: UpdateChecker.UpdateInfo?,
-    checkingUpdate: Boolean,
-    onCheckUpdate: () -> Unit,
+    onOpenLogs: () -> Unit,
     stateHolder: SaveableStateHolder,
     onOpenApp: (AppEntry) -> Unit,
     onLongPressApp: (AppEntry) -> Unit,
@@ -568,10 +518,7 @@ private fun MainTabs(
                         rootOk = rootOk,
                         configOk = configOk,
                         runtime = runtime,
-                        updateInfo = updateInfo,
-                        checkingUpdate = checkingUpdate,
-                        onOpenAppList = { onTabChange(MainTab.APPS) },
-                        onCheckUpdate = onCheckUpdate,
+                        onOpenLogs = onOpenLogs,
                     )
 
                     MainTab.APPS -> AppsTab(
