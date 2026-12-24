@@ -6,7 +6,6 @@
         android:name="android.permission.QUERY_ALL_PACKAGES"
         tools:ignore="PackageVisibilityPolicy,QueryAllPackagesPermission" />
 
-    <!-- 检查更新需要访问 GitHub (update.json / 下载页), 不涉及任何隐私数据上传. -->
     <uses-permission android:name="android.permission.INTERNET" />
 
     <application

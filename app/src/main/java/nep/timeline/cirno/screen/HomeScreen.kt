@@ -57,7 +57,7 @@ import nep.timeline.cirno.runtime.RuntimeState
  * 首页自己不做 root 读取和轮询, 避免和列表页重复开 root shell.
  *
  * <p>原来的「打开软件列表」「检查更新」两个按钮已去掉 (软件列表在底栏 Tab 里,
- * 检查更新在设置 → 通用设置里), 首页改为放「查看日志」入口.
+ * 检查更新功能已整体移除), 首页改为放「查看日志」入口.
  */
 @Composable
 fun HomeScreen(

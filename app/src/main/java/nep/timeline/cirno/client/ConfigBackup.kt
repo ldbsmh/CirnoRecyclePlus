@@ -244,7 +244,6 @@ object ConfigBackup {
         addProperty("themeMode", snapshot.themeMode)
         addProperty("monetEnabled", snapshot.monetEnabled)
         addProperty("themeSeed", snapshot.themeSeed)
-        addProperty("autoCheckUpdate", snapshot.autoCheckUpdate)
         addProperty("sortBackgroundFirst", snapshot.sortBackgroundFirst)
         addProperty("showInactiveProcesses", snapshot.showInactiveProcesses)
         addProperty("backgroundEnabled", snapshot.backgroundEnabled)
@@ -270,7 +269,6 @@ object ConfigBackup {
             themeMode = int("themeMode", base.themeMode).coerceIn(0, 2),
             monetEnabled = bool("monetEnabled", base.monetEnabled),
             themeSeed = int("themeSeed", base.themeSeed),
-            autoCheckUpdate = bool("autoCheckUpdate", base.autoCheckUpdate),
             sortBackgroundFirst = bool("sortBackgroundFirst", base.sortBackgroundFirst),
             showInactiveProcesses = bool("showInactiveProcesses", base.showInactiveProcesses),
             backgroundEnabled = bool("backgroundEnabled", base.backgroundEnabled),

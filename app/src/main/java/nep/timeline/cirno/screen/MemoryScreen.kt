@@ -65,10 +65,8 @@ import com.topjohnwu.superuser.Shell
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import nep.timeline.cirno.BuildConfig
 import nep.timeline.cirno.GlobalVars
 import nep.timeline.cirno.client.RuntimeClient
-import nep.timeline.cirno.client.UpdateChecker
 import nep.timeline.cirno.configs.ConfigManager
 import nep.timeline.cirno.configs.ConfigWriter
 import nep.timeline.cirno.configs.settings.GlobalSettings
@@ -332,10 +330,6 @@ fun SettingsScreen(
     var advancedExpanded by remember { mutableStateOf(false) }
     var showResetConfirm by remember { mutableStateOf(false) }
 
-    // 更新检查: 手动检查有新版时弹对话框; checkingUpdate 防止重复点击.
-    var checkingUpdate by remember { mutableStateOf(false) }
-    var updateInfo by remember { mutableStateOf<UpdateChecker.UpdateInfo?>(null) }
-
     fun refreshPressure() {
         scope.launch(Dispatchers.IO) {
             val text = runCatching {
@@ -487,33 +481,6 @@ fun SettingsScreen(
         }
     }
 
-    /** 手动检查更新: 有新版弹对话框, 已是最新 / 失败用 Toast 提示. */
-    fun checkUpdateNow() {
-        if (checkingUpdate)
-            return
-        checkingUpdate = true
-        scope.launch {
-            val result = runCatching {
-                withContext(Dispatchers.IO) { UpdateChecker.check() }
-            }.getOrNull()
-            checkingUpdate = false
-            when (result) {
-                is UpdateChecker.Result.Available -> updateInfo = result.info
-                is UpdateChecker.Result.UpToDate -> Toast.makeText(
-                    context,
-                    "当前已是最新版本 (v${BuildConfig.VERSION_NAME})",
-                    Toast.LENGTH_SHORT
-                ).show()
-                is UpdateChecker.Result.Failed -> Toast.makeText(
-                    context,
-                    "检查更新失败: ${result.message}",
-                    Toast.LENGTH_SHORT
-                ).show()
-                null -> Toast.makeText(context, "检查更新失败", Toast.LENGTH_SHORT).show()
-            }
-        }
-    }
-
     Scaffold(
         modifier = modifier.fillMaxSize(),
         // 外层 MainScreen 的 Scaffold 已经给底部导航栏留过位置, 这里再算一次 inset 会让
@@ -624,7 +591,7 @@ fun SettingsScreen(
                 query, "自定义背景", "背景 壁纸 图片 渐变 透明度 压暗 图库 自定义"
             )
             val showGeneral = settingsCardMatches(
-                query, "通用设置", "通用 更新 检查更新 自动检查 网速 阈值 排序 进程 未运行 日志 调试日志"
+                query, "通用设置", "通用 网速 阈值 排序 进程 未运行 日志 调试日志"
             )
             val showXiaomi = settingsCardMatches(
                 query, "小米 millet 兼容", "小米 millet 兼容 Greeze 冻结服务 Redmi POCO MIUI HyperOS"
@@ -693,12 +660,7 @@ fun SettingsScreen(
                         // 外观 / 背景 / 通用 / 小米兼容: 不依赖 root 和 system_server 配置.
                         if (showAppearance) AppearanceSettingsCard()
                         if (showBackground) BackgroundSettingsCard()
-                        if (showGeneral) {
-                            GeneralSettingsCard(
-                                checkingUpdate = checkingUpdate,
-                                onCheckUpdate = { checkUpdateNow() }
-                            )
-                        }
+                        if (showGeneral) GeneralSettingsCard()
                         if (showXiaomi) XiaomiCompatCard()
 
                         // 内存回收入口: 运行状态 + 基础 / 深度 / 前台 / 高级 / 操作.
@@ -1223,13 +1185,6 @@ fun SettingsScreen(
         )
     }
 
-    // 手动检查更新发现新版本时弹提示.
-    updateInfo?.let { info ->
-        UpdateAvailableDialog(
-            info = info,
-            onDismiss = { updateInfo = null }
-        )
-    }
 }
 
 /** 配置还没读出来时的占位卡: 加载动画 + 错误 / 提示文字. */

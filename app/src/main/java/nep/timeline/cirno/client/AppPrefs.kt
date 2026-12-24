@@ -8,7 +8,7 @@ import androidx.compose.runtime.setValue
 import nep.timeline.cirno.ui.ThemeMode
 
 /**
- * App 自己的界面偏好 (主题 / 更新检查 / 列表展示).
+ * App 自己的界面偏好 (主题 / 列表展示).
  *
  * <p>这些设置只影响 App 自己的界面, 不参与 system_server 的冻结逻辑, 所以存在
  * SharedPreferences 里: 不需要 root, 改完立刻生效, 也不会和配置文件的热重载互相干扰.
@@ -22,8 +22,6 @@ object AppPrefs {
     private const val KEY_THEME_MODE = "theme_mode"
     private const val KEY_MONET = "monet"
     private const val KEY_THEME_SEED = "theme_seed"
-    private const val KEY_AUTO_UPDATE = "auto_update"
-    private const val KEY_LAST_UPDATE_CHECK = "last_update_check"
     private const val KEY_BACKGROUND_FIRST = "sort_background_first"
     private const val KEY_SHOW_INACTIVE_PROCESSES = "show_inactive_processes"
     private const val KEY_SHOW_SYSTEM_APPS = "show_system_apps"
@@ -50,10 +48,6 @@ object AppPrefs {
 
     /** 自定义主题色 (ARGB). 莫奈取色开启时忽略. */
     var themeSeed by mutableStateOf(DEFAULT_SEED)
-        private set
-
-    /** 打开 App 时自动检查更新. */
-    var autoCheckUpdate by mutableStateOf(true)
         private set
 
     /** 首页把「在后台运行的应用」排到最前面. */
@@ -122,7 +116,6 @@ object AppPrefs {
         themeMode = ThemeMode.fromValue(p.getInt(KEY_THEME_MODE, ThemeMode.SYSTEM.value))
         monetEnabled = p.getBoolean(KEY_MONET, false)
         themeSeed = p.getInt(KEY_THEME_SEED, DEFAULT_SEED)
-        autoCheckUpdate = p.getBoolean(KEY_AUTO_UPDATE, true)
         sortBackgroundFirst = p.getBoolean(KEY_BACKGROUND_FIRST, true)
         showInactiveProcesses = p.getBoolean(KEY_SHOW_INACTIVE_PROCESSES, true)
         showSystemApps = p.getBoolean(KEY_SHOW_SYSTEM_APPS, false)
@@ -154,13 +147,6 @@ object AppPrefs {
             return
         themeSeed = argb
         edit { it.putInt(KEY_THEME_SEED, argb) }
-    }
-
-    fun updateAutoCheckUpdate(enabled: Boolean) {
-        if (autoCheckUpdate == enabled)
-            return
-        autoCheckUpdate = enabled
-        edit { it.putBoolean(KEY_AUTO_UPDATE, enabled) }
     }
 
     fun updateSortBackgroundFirst(enabled: Boolean) {
@@ -278,20 +264,11 @@ object AppPrefs {
         }
     }
 
-    /** 上次检查更新的时间 (epoch 毫秒), 0 表示还没检查过. */
-    fun lastUpdateCheckAt(): Long = prefs?.getLong(KEY_LAST_UPDATE_CHECK, 0L) ?: 0L
-
-    /** 记录一次检查更新 (不管成功还是失败, 都算检查过, 避免失败时每次开 App 都重试). */
-    fun markUpdateChecked(at: Long = System.currentTimeMillis()) {
-        edit { it.putLong(KEY_LAST_UPDATE_CHECK, at) }
-    }
-
     /** 导出 / 导入用的界面偏好快照 (不含背景图片路径, 图片文件无法跨设备搬运). */
     data class UiPrefsSnapshot(
         val themeMode: Int,
         val monetEnabled: Boolean,
         val themeSeed: Int,
-        val autoCheckUpdate: Boolean,
         val sortBackgroundFirst: Boolean,
         val showInactiveProcesses: Boolean,
         val backgroundEnabled: Boolean,
@@ -304,7 +281,6 @@ object AppPrefs {
         themeMode = themeMode.value,
         monetEnabled = monetEnabled,
         themeSeed = themeSeed,
-        autoCheckUpdate = autoCheckUpdate,
         sortBackgroundFirst = sortBackgroundFirst,
         showInactiveProcesses = showInactiveProcesses,
         backgroundEnabled = backgroundEnabled,
@@ -318,7 +294,6 @@ object AppPrefs {
         updateThemeMode(ThemeMode.fromValue(snapshot.themeMode))
         updateMonetEnabled(snapshot.monetEnabled)
         updateThemeSeed(snapshot.themeSeed)
-        updateAutoCheckUpdate(snapshot.autoCheckUpdate)
         updateSortBackgroundFirst(snapshot.sortBackgroundFirst)
         updateShowInactiveProcesses(snapshot.showInactiveProcesses)
         updateBackgroundEnabled(snapshot.backgroundEnabled)

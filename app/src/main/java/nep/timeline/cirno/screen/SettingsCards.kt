@@ -49,7 +49,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import nep.timeline.cirno.BuildConfig
 import nep.timeline.cirno.GlobalVars
 import nep.timeline.cirno.client.AppOptionsStore
 import nep.timeline.cirno.client.AppPrefs
@@ -220,42 +219,11 @@ fun AppearanceSettingsCard() {
 }
 
 /**
- * 通用设置: 更新检查 / 首页排序 / 进程列表显示范围.
- *
- * @param checkingUpdate 是否正在检查更新 (按钮防重复点击)
- * @param onCheckUpdate 点「立即检查」的回调
+ * 通用设置: 调试日志 / 首页排序 / 进程列表显示范围.
  */
 @Composable
-fun GeneralSettingsCard(
-    checkingUpdate: Boolean,
-    onCheckUpdate: () -> Unit,
-) {
+fun GeneralSettingsCard() {
     SettingsCard("通用设置") {
-        SettingsSwitchRow(
-            title = "自动检查更新",
-            subtitle = "打开 App 时检查 GitHub 上的新版本 (12 小时内只查一次)",
-            checked = AppPrefs.autoCheckUpdate,
-            onCheckedChange = { AppPrefs.updateAutoCheckUpdate(it) }
-        )
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(text = "检查更新", style = MaterialTheme.typography.bodyLarge)
-                Text(
-                    text = "当前版本 v${BuildConfig.VERSION_NAME}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            TextButton(onClick = onCheckUpdate, enabled = !checkingUpdate) {
-                Text(if (checkingUpdate) "检查中…" else "立即检查")
-            }
-        }
-
         DebugLogSwitchRow()
 
         HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
