@@ -118,7 +118,7 @@ public class ForegroundGuard {
             originalValue = current;
         }
 
-        if (limit == appliedLimit) {
+        if (limit == appliedLimit && stateSaved()) {
             // 已经是我们写入的值, 不重复写.
             return;
         }
@@ -173,7 +173,7 @@ public class ForegroundGuard {
             return;
         }
 
-        if (originalValue == null || appliedLimit <= 0L) {
+        if (originalValue == null) {
             clearState();
             return;
         }
@@ -331,6 +331,12 @@ public class ForegroundGuard {
         originalValue = null;
         appliedLimit = -1L;
         deleteStateFile();
+    }
+
+    private static boolean stateSaved() {
+        String text = CgroupMemory.readText(new File(STATE_FILE));
+        return text != null && text.contains("original=" + originalValue)
+                && text.contains("applied=" + appliedLimit);
     }
 
     private static void deleteStateFile() {

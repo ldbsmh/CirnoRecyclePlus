@@ -55,6 +55,7 @@ public final class NetworkSpeedMonitor {
      * 都会静默失效. 所以按 uid 记黑名单, 跳过它们, 其它应用照常采样.
      */
     private static final java.util.Set<Integer> UNSUPPORTED_UIDS = ConcurrentHashMap.newKeySet();
+    private static final java.util.Set<Integer> UNSUPPORTED_LOGGED_UIDS = ConcurrentHashMap.newKeySet();
 
     /** 「读累计值 + 算增量 + 更新基准」必须是一个整体, 否则并发调用会把增量算丢或算重. */
     private static final Object LOCK = new Object();
@@ -63,8 +64,8 @@ public final class NetworkSpeedMonitor {
     private static boolean unsupported;
     /** 「整体不可用」是否已经记过日志 (只记一次, 避免刷屏). */
     private static boolean unsupportedLogged;
-    /** 连续抛异常的 uids 数; 达到阈值才认为「整个设备读不了」, 见 {@link #MAX_UNSUPPORTED_UIDS}. */
-    private static int unsupportedUidCount;
+    /** 抛异常的 uid 数; 达到阈值才认为「整个设备读不了」, 见 {@link #MAX_UNSUPPORTED_UIDS}. */
+    private static final java.util.Set<Integer> EXCEPTION_UIDS = ConcurrentHashMap.newKeySet();
     /** 抛异常的 uid 达到这个数量才整体停用: 单个 uid 的偶发异常不该关掉全设备功能. */
     private static final int MAX_UNSUPPORTED_UIDS = 3;
     /** 采样缓存超过这个数量时清理一次过期项. */
@@ -178,17 +179,25 @@ public final class NetworkSpeedMonitor {
         } catch (Throwable throwable) {
             // 抛异常通常是 binder 不通 / BPF map 读失败, 往往是系统性的; 但单次异常也可能是
             // 某个 uid 刚好被回收, 所以累计到阈值才整体停用.
-            noteException("读取 uid " + uid + " 流量时抛异常: " + throwable);
+            if (EXCEPTION_UIDS.add(uid)) {
+                noteException("读取 uid " + uid + " 流量时抛异常: " + throwable);
+                Log.w("uid " + uid + " 的流量采样暂时异常: " + throwable);
+            }
             return -1L;
         }
 
         // UNSUPPORTED (-1): 内核没有这个 uid 的统计, 或者当前进程没有读取它的权限.
         // 只把这一个 uid 拉黑, 其它应用的统计很可能完全正常.
         if (rx == TrafficStats.UNSUPPORTED || tx == TrafficStats.UNSUPPORTED || rx < 0L || tx < 0L) {
-            if (UNSUPPORTED_UIDS.add(uid))
+            if (UNSUPPORTED_UIDS.add(uid) && UNSUPPORTED_LOGGED_UIDS.add(uid))
                 Log.w("uid " + uid + " 的流量统计不可用, 跳过该应用的网速采样");
+            SAMPLES.remove(uid);
             return -1L;
         }
+
+        // uid 的瞬时异常可能恢复; 成功读到值后允许将来异常重新计入.
+        EXCEPTION_UIDS.remove(uid);
+        UNSUPPORTED_UIDS.remove(uid);
 
         // 单个 uid 的累计流量不会超过 long, 正常相加不会溢出.
         return rx + tx;
@@ -196,10 +205,9 @@ public final class NetworkSpeedMonitor {
 
     /** 记录一次「读统计抛异常」; 累计到 {@link #MAX_UNSUPPORTED_UIDS} 次才整体停用 (调用方已持有 {@link #LOCK}). */
     private static void noteException(String reason) {
-        unsupportedUidCount++;
-        if (unsupportedUidCount < MAX_UNSUPPORTED_UIDS)
+        if (EXCEPTION_UIDS.size() < MAX_UNSUPPORTED_UIDS)
             return;
-        disable(reason);
+        disable("至少 " + MAX_UNSUPPORTED_UIDS + " 个 uid 均发生读取异常 (最新: " + reason + ")");
     }
 
     /** 停用整个功能并只记一次日志 (调用方已持有 {@link #LOCK}). */

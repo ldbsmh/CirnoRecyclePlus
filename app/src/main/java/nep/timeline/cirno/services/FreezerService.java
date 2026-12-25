@@ -1,6 +1,7 @@
 package nep.timeline.cirno.services;
 
 import android.os.Build;
+import android.os.Process;
 import android.os.SystemClock;
 
 import java.util.List;
@@ -184,6 +185,11 @@ public class FreezerService {
 
         boolean anyFrozen = frozenProcesses > 0;
         boolean allFrozen = true;
+        for (ProcessRecord processRecord : appRecord.getProcessRecords()) {
+            if (processRecord != null && !processRecord.isDeathProcess()
+                    && processRecord.needsKernelThaw())
+                allFrozen = false;
+        }
 
         for (ProcessRecord processRecord : appRecord.getProcessRecords()) {
             if (processRecord == null || processRecord.isDeathProcess())
@@ -280,6 +286,10 @@ public class FreezerService {
     private static void reportUnfrozenLocked(AppRecord appRecord) {
         if (appRecord == null || !appRecord.isReportedFrozen())
             return;
+        if (appRecord.getUid() < 10000) {
+            appRecord.setReportedFrozen(false);
+            return;
+        }
         if (Build.VERSION.SDK_INT > Build.VERSION_CODES.VANILLA_ICE_CREAM)
             Handlers.network.post(() -> CachedAppOptimizer.reportOneUidFrozenStateChanged(appRecord.getUid(), false));
         appRecord.setReportedFrozen(false);
@@ -293,6 +303,14 @@ public class FreezerService {
      */
     private static void notifyFrozenLocked(AppRecord appRecord) {
         if (appRecord == null || appRecord.isReportedFrozen())
+            return;
+        // Shared system UID: do not destroy UID-wide state; individual members can still freeze.
+        if (appRecord.getUid() < 10000)
+            return;
+
+        // 系统共享 uid (1000 / 1001 等) 的冻结上报 / 断网 / 移闹钟会影响共享该 uid 的
+        // SystemUI 等进程, 一律跳过. 即使用户强制放开, 也只冻结目标进程本身.
+        if (appRecord.getUid() < Process.FIRST_APPLICATION_UID)
             return;
 
         // 白名单应用只做进程级部分冻结, 不上报「整个 uid 冻结」, 也不断网 / 移闹钟:
@@ -398,22 +416,12 @@ public class FreezerService {
                     || (!processRecord.isFrozen() && !processRecord.needsKernelThaw()))
                 continue;
 
-            // Explicit foreground/manual/configuration thaw is a fresh recovery signal and may
-            // bypass a previously exhausted periodic retry budget.
-            processRecord.resetThawRetry();
-            FrozenRW.OperationResult result = FrozenRW.thaw(processRecord);
-            if (result == FrozenRW.OperationResult.WRITE_ACCEPTED
-                    || result == FrozenRW.OperationResult.PROCESS_GONE
-                    || result == FrozenRW.OperationResult.IDENTITY_MISMATCH) {
-                if (result == FrozenRW.OperationResult.PROCESS_GONE
-                        || result == FrozenRW.OperationResult.IDENTITY_MISMATCH)
-                    processRecord.invalidateFreezerOperations();
+            if (FrozenRW.thaw(processRecord) == FrozenRW.OperationResult.WRITE_ACCEPTED) {
                 processRecord.setFrozen(false);
                 processRecord.setManuallyFrozen(false);
                 anyThawed = true;
             } else {
-                Log.w("保留冻结标记，解冻未确认: " + processRecord.getProcessName()
-                        + " pid=" + processRecord.getPid() + " result=" + result);
+                Log.w(appRecord.getPackageNameWithUser() + " 解冻写入失败, 保留冻结状态: pid=" + processRecord.getPid());
             }
         }
 
@@ -457,18 +465,8 @@ public class FreezerService {
             if (processRecord == null || processRecord.isDeathProcess()
                     || (!processRecord.isFrozen() && !processRecord.needsKernelThaw()))
                 return false;
-            processRecord.resetThawRetry();
-            FrozenRW.OperationResult result = FrozenRW.thaw(processRecord);
-            if (result != FrozenRW.OperationResult.WRITE_ACCEPTED
-                    && result != FrozenRW.OperationResult.PROCESS_GONE
-                    && result != FrozenRW.OperationResult.IDENTITY_MISMATCH) {
-                Log.w("单进程解冻失败，保留冻结标记: " + processRecord.getProcessName()
-                        + " pid=" + processRecord.getPid() + " result=" + result);
+            if (FrozenRW.thaw(processRecord) != FrozenRW.OperationResult.WRITE_ACCEPTED)
                 return false;
-            }
-            if (result == FrozenRW.OperationResult.PROCESS_GONE
-                    || result == FrozenRW.OperationResult.IDENTITY_MISMATCH)
-                processRecord.invalidateFreezerOperations();
             processRecord.setFrozen(false);
             processRecord.setManuallyFrozen(false);
             return true;
@@ -545,8 +543,11 @@ public class FreezerService {
         }
 
         if (!hasFrozenProcess(appRecord)) {
-            if (appRecord.isFrozen())
+            if (appRecord.isFrozen() || appRecord.isReportedFrozen()) {
                 updateFrozenFlagLocked(appRecord);
+                if (appRecord.isReportedFrozen())
+                    reportUnfrozenLocked(appRecord);
+            }
 
             // 配置从「不冻结 / 白名单 / 规则排除」改成允许冻结时, 应用可能已经在后台了,
             // 不会再触发一次「进入后台」事件. 这里补一次冻结调度, 让设置即时生效
@@ -567,19 +568,12 @@ public class FreezerService {
             if (shouldFreezeProcessLocked(appRecord, options, processRecord.getProcessName()))
                 continue;
 
-            FrozenRW.OperationResult result = FrozenRW.thaw(processRecord);
-            if (result == FrozenRW.OperationResult.WRITE_ACCEPTED
-                    || result == FrozenRW.OperationResult.PROCESS_GONE
-                    || result == FrozenRW.OperationResult.IDENTITY_MISMATCH) {
-                if (result == FrozenRW.OperationResult.PROCESS_GONE
-                        || result == FrozenRW.OperationResult.IDENTITY_MISMATCH)
-                    processRecord.invalidateFreezerOperations();
+            if (FrozenRW.thaw(processRecord) == FrozenRW.OperationResult.WRITE_ACCEPTED) {
                 processRecord.setFrozen(false);
                 processRecord.setManuallyFrozen(false);
                 Log.i(appRecord.getPackageNameWithUser() + " 进程规则已排除 " + processRecord.getProcessName() + ", 解冻");
             } else {
-                Log.w(appRecord.getPackageNameWithUser() + " 进程规则解冻失败，保留冻结状态: pid="
-                        + processRecord.getPid() + " result=" + result);
+                Log.w(appRecord.getPackageNameWithUser() + " 进程规则已排除，但解冻写入失败: " + processRecord.getProcessName());
             }
         }
 
@@ -877,7 +871,9 @@ public class FreezerService {
                 continue;
             // 不能只看 isFrozen(): 进程级部分冻结时整应用标记可能还是 false,
             // 但文件管理器/provider 所在进程已经被冻住. 启动前解冻必须覆盖这种情况.
-            if (!appRecord.isFrozen() && !appRecord.isReportedFrozen() && !hasFrozenProcess(appRecord))
+            boolean pendingFreeze = FreezerHandler.hasAppMessage(appRecord);
+            if (!appRecord.isFrozen() && !appRecord.isReportedFrozen()
+                    && !hasFrozenProcess(appRecord) && !pendingFreeze)
                 continue;
             temporaryUnfreezeIfNeed(appRecord, reason, interval);
             held = true;
@@ -955,6 +951,7 @@ public class FreezerService {
             return;
         }
 
+        holdFreezeForPackage(appRecord.getPackageName(), appRecord.getUserId(), interval);
         synchronized (LOCK) {
             if (appRecord.isFrozen())
                 Log.i(appRecord.getPackageNameWithUser() + " " + reason);
@@ -962,8 +959,8 @@ public class FreezerService {
             // 部分冻结 / 只是有零散冻结进程时也要解冻, 保证唤醒事件不会被冻住的进程挡住.
             thawLocked(appRecord);
 
-            // 解冻未完成时不能安排正常的「解冻后再冻结」窗口；保留状态并等待 reconcile 重试。
             if (!hasFrozenProcess(appRecord)
+                    && !hasPendingKernelThawProcess(appRecord)
                     && AppConfigs.isFreezeEnabled(appRecord.getPackageName(), appRecord.getUserId()))
                 FreezerHandler.sendFreezeMessageIgnoreMessages(appRecord, interval);
         }
@@ -1016,11 +1013,9 @@ public class FreezerService {
         if (anyThawed)
             appRecord.setFrozen(false);
 
-        if (!anyThawed && !wasFrozen && !appRecord.isReportedFrozen())
-            return;
-
         // 记账 (清 frozenSince / 子进程退避 / 上报 unfrozen / 重新安排冻结) 放到 Freezer 线程,
-        // 绝不能在调用方持有的系统锁里做.
+        // 绝不能在调用方持有的系统锁里做。即使本次快路径没看到冻结标记，也必须排队：
+        // freezerLocked 可能正处于「检查标记后、写 cgroup 前」的窗口。
         FreezerHandler.handler.post(() -> afterFastThaw(appRecord, reason, interval));
     }
 
@@ -1035,14 +1030,10 @@ public class FreezerService {
             return;
         }
         synchronized (LOCK) {
-            // 不能无条件上报 UID 解冻：快速写失败时仍可能有全部进程处于冻结状态。
-            syncReportedStateLocked(appRecord);
-            if (!appRecord.isFrozen()) {
-                appRecord.clearFrozenSince();
-                appRecord.resetChildReapState();
-            }
-            if (AppConfigs.isFreezeEnabled(appRecord.getPackageName(), appRecord.getUserId())
-                    && !hasFrozenOrPendingThawProcess(appRecord))
+            // 快路径可能与已经出队的冻结任务并发；拿到锁后再解一次，收敛实际 cgroup 状态。
+            thawLocked(appRecord);
+            if (!hasFrozenProcess(appRecord) && !hasPendingKernelThawProcess(appRecord)
+                    && AppConfigs.isFreezeEnabled(appRecord.getPackageName(), appRecord.getUserId()))
                 FreezerHandler.sendFreezeMessageIgnoreMessages(appRecord, interval);
         }
         Log.d(appRecord.getPackageNameWithUser() + " " + reason + " (快速解冻)");

@@ -26,6 +26,7 @@ public class BinderService {
     private static boolean isRunning = false;
     private static final int NETLINK_UNIT_DEFAULT = 22;
     private static final int NETLINK_UNIT_MAX = 26;
+    private static final long MAX_READ_ERROR_BACKOFF_MS = 30_000L;
 
     private static Map<String, String> parseParams(String message) {
         Map<String, String> map = new HashMap<>();
@@ -73,22 +74,50 @@ public class BinderService {
 
                     Log.i("已连接至ReKernel, " + netlinkUnit + "#100");
 
+                    long readErrorBackoffMs = 250L;
                     while (true) {
                         try {
                             ByteBuffer byteBuffer = netlinkClient.recvMessage();
+                            if (byteBuffer == null || !byteBuffer.hasRemaining()) {
+                                // 零长度数据报可能由异常内核端反复送达；不能让 system_server 空转。
+                                Thread.sleep(readErrorBackoffMs);
+                                readErrorBackoffMs = Math.min(MAX_READ_ERROR_BACKOFF_MS, readErrorBackoffMs * 2L);
+                                continue;
+                            }
                             String data = new String(byteBuffer.array(), byteBuffer.position(), byteBuffer.limit(), StandardCharsets.UTF_8);
                             if (!data.isEmpty()) {
-                                Map<String, String> params = parseParams(data.substring(data.indexOf("type"), data.lastIndexOf(";")));
-                                if (params.containsKey("type") && !received) {
+                                int typeIndex = data.indexOf("type");
+                                int endIndex = data.lastIndexOf(';');
+                                if (typeIndex < 0 || endIndex <= typeIndex) {
+                                    Log.w("忽略格式错误的 ReKernel netlink 消息");
+                                    continue;
+                                }
+                                Map<String, String> params = parseParams(data.substring(typeIndex, endIndex));
+                                String messageType = params.get("type");
+                                if (messageType == null || messageType.isEmpty()) {
+                                    Log.w("忽略缺少 type 的 ReKernel netlink 消息");
+                                    continue;
+                                }
+                                if (!received) {
                                     Log.i("成功接收到来自ReKernel的消息");
                                     received = true;
                                 }
                                 Handlers.rekernel.post(() -> {
                                     String type = params.get("type");
-                                    if (type.equals("Binder")) {
+                                    if ("Binder".equals(type)) {
                                         String bindertype = params.get("bindertype");
-                                        int oneway = StringUtils.StringToInteger(params.get("oneway"));
-                                        int targetUid = StringUtils.StringToInteger(params.get("target"));
+                                        String onewayText = params.get("oneway");
+                                        String targetText = params.get("target");
+                                        if (onewayText == null || targetText == null)
+                                            return;
+                                        int oneway;
+                                        int targetUid;
+                                        try {
+                                            oneway = StringUtils.StringToInteger(onewayText);
+                                            targetUid = StringUtils.StringToInteger(targetText);
+                                        } catch (RuntimeException ignored) {
+                                            return;
+                                        }
                                         if (!BinderWakePolicy.shouldHandleLegacyEvent(oneway, bindertype))
                                             return;
                                         RekernelXService.handleBinderWakeEvent(targetUid,
@@ -97,11 +126,33 @@ public class BinderService {
                                     }
                                 });
                             }
-                        } catch (ErrnoException | InterruptedIOException |
-                                 NumberFormatException ignored) {
-
+                            readErrorBackoffMs = 250L;
+                        } catch (ErrnoException | InterruptedIOException e) {
+                            Log.w("ReKernel netlink 读取失败，退避 " + readErrorBackoffMs + "ms: " + e.getMessage());
+                            try {
+                                Thread.sleep(readErrorBackoffMs);
+                            } catch (InterruptedException interrupted) {
+                                Thread.currentThread().interrupt();
+                                break;
+                            }
+                            readErrorBackoffMs = Math.min(MAX_READ_ERROR_BACKOFF_MS, readErrorBackoffMs * 2L);
+                        } catch (NumberFormatException ignored) {
+                            try {
+                                Thread.sleep(readErrorBackoffMs);
+                            } catch (InterruptedException interrupted) {
+                                Thread.currentThread().interrupt();
+                                break;
+                            }
+                            readErrorBackoffMs = Math.min(MAX_READ_ERROR_BACKOFF_MS, readErrorBackoffMs * 2L);
                         } catch (Exception e) {
                             Log.e("ReKernel", e);
+                            try {
+                                Thread.sleep(readErrorBackoffMs);
+                            } catch (InterruptedException interrupted) {
+                                Thread.currentThread().interrupt();
+                                break;
+                            }
+                            readErrorBackoffMs = Math.min(MAX_READ_ERROR_BACKOFF_MS, readErrorBackoffMs * 2L);
                         }
                     }
                 }

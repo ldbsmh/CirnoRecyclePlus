@@ -10,6 +10,7 @@ import java.util.Locale;
 
 import nep.timeline.cirno.entity.AppRecord;
 import nep.timeline.cirno.entity.AppState;
+import nep.timeline.cirno.configs.checkers.AppConfigs;
 import nep.timeline.cirno.log.Log;
 import nep.timeline.cirno.services.AppService;
 import nep.timeline.cirno.services.FreezerService;
@@ -64,7 +65,7 @@ public final class ProcessReaper {
                 String processName = candidate.processRecord.getProcessName();
                 int pid = candidate.processRecord.getPid();
 
-                if (!settings.reapApply) {
+                if (settings.dryRun || !settings.reapApply) {
                     Log.i("深度回收计划 (dry-run) " + name + " " + processName
                             + " pid=" + pid + " rss=" + formatBytes(candidate.rss)
                             + " 冻结=" + appRecord.getFrozenSinceMs() / 60_000L + "分钟");
@@ -102,6 +103,9 @@ public final class ProcessReaper {
     private static boolean canReap(AppRecord appRecord, MemorySettings settings, long now, long minFrozenMs) {
         // 清理子进程也算「回收」: 手写的强制忽略保护规则只放开冻结, 不应该让它顺手 kill 系统进程.
         if (appRecord == null || appRecord.isProtectedForReclaim() || appRecord.isWhiteListed())
+            return false;
+        if (!AppConfigs.isReclaimAllowed(appRecord)
+                || PushChannelGuard.isPushPackage(appRecord.getPackageName()))
             return false;
         if (!appRecord.isFrozen())
             return false;

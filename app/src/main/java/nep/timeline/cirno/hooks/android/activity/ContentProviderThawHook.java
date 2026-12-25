@@ -76,50 +76,68 @@ public class ContentProviderThawHook {
 
     private static void handle(Object[] args, Method method) {
         try {
-            // 不能假设「第一个 String 参数就是 authority」: getContentProvider 的签名是
-            // (caller, callingPackage, name, ...), callingPackage 也是 String. 逐个尝试解析,
-            // 第一个能解析成已注册 provider 的才当作 authority; 正结果做小缓存, 避免每次
-            // provider 访问都重复查 PMS.
-            for (Object arg : args) {
-                if (!(arg instanceof String authority) || authority.isEmpty())
-                    continue;
-                String packageName = resolveProviderPackage(authority);
-                if (packageName != null && !packageName.isEmpty()) {
-                    FreezerService.temporaryUnfreezeIfFrozenByPackage(
-                            packageName, userIdFromArgs(args, method),
-                            "查询 ContentProvider " + authority, 15_000);
-                    return;
-                }
-            }
+            String authority = authorityFromSignature(args);
+            if (authority == null)
+                return;
+            String packageName = resolveProviderPackage(authority);
+            if (packageName != null && !packageName.isEmpty())
+                FreezerService.temporaryUnfreezeIfFrozenByPackage(packageName, userIdFromArgs(args, method), "查询 ContentProvider " + authority, 15_000);
         } catch (Throwable ignored) {
             // Hook 回调里的异常不能抛回 system_server.
         }
     }
 
-    private static final java.util.concurrent.ConcurrentHashMap<String, String> AUTHORITY_CACHE =
-            new java.util.concurrent.ConcurrentHashMap<>();
+    /** AOSP getContentProvider 的第二个 String 是 callingPackage，第三个才是 authority。 */
+    private static String authorityFromSignature(Object[] args) {
+        if (args == null)
+            return null;
+        int stringIndex = 0;
+        for (Object arg : args) {
+            if (arg instanceof String value) {
+                stringIndex++;
+                if (stringIndex == 2 && !value.isEmpty())
+                    return value;
+            }
+        }
+        // OEM external/impl 重载可能省略 callingPackage；这时最后一个非空 String 通常是 authority。
+        for (int index = args.length - 1; index >= 0; index--) {
+            if (args[index] instanceof String value && !value.isEmpty())
+                return value;
+        }
+        return null;
+    }
+
+    private static final java.util.LinkedHashMap<String, CacheEntry> AUTHORITY_CACHE = new java.util.LinkedHashMap<>(16, .75f, true);
     private static final int AUTHORITY_CACHE_MAX = 512;
+    private static final long CACHE_TTL_MS = 60_000L;
+    private static final class CacheEntry {
+        final String packageName;
+        final long until;
+        CacheEntry(String packageName, long until) { this.packageName = packageName; this.until = until; }
+    }
 
     private static String resolveProviderPackage(String authority) {
         if (authority == null || authority.isEmpty())
             return null;
-        String cached = AUTHORITY_CACHE.get(authority);
-        if (cached != null)
-            return cached;
+        long now = android.os.SystemClock.elapsedRealtime();
+        synchronized (AUTHORITY_CACHE) {
+            CacheEntry entry = AUTHORITY_CACHE.get(authority);
+            if (entry != null && entry.until >= now) return entry.packageName;
+            AUTHORITY_CACHE.remove(authority);
+        }
         try {
             Context context = ActivityManagerService.getContext();
-            if (context == null)
-                return null;
+            if (context == null) return null;
             PackageManager packageManager = context.getPackageManager();
-            if (packageManager == null)
-                return null;
+            if (packageManager == null) return null;
             ProviderInfo info = packageManager.resolveContentProvider(authority, 0);
-            if (info == null || info.packageName == null)
-                return null;
-            if (AUTHORITY_CACHE.size() > AUTHORITY_CACHE_MAX)
-                AUTHORITY_CACHE.clear();
-            AUTHORITY_CACHE.put(authority, info.packageName);
-            return info.packageName;
+            String packageName = info == null ? null : info.packageName;
+            synchronized (AUTHORITY_CACHE) {
+                if (packageName != null) AUTHORITY_CACHE.put(authority, new CacheEntry(packageName, now + CACHE_TTL_MS));
+                while (AUTHORITY_CACHE.size() > AUTHORITY_CACHE_MAX)
+                    AUTHORITY_CACHE.remove(AUTHORITY_CACHE.keySet().iterator().next());
+            }
+            return packageName;
         } catch (Throwable ignored) {
             return null;
         }

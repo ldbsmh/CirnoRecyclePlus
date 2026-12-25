@@ -21,10 +21,26 @@ import nep.timeline.cirno.threads.Handlers;
  * 可见性回调先到时先存缓存, addWindow 到达时再把缓存当初始值用, 避免把刚添加的窗口登记成可见.
  */
 public class OverlayHandler {
+    private static final int VISIBILITY_CACHE_MAX = 1024;
     /** token -> 窗口是否真的被显示 (setViewVisibility == View.VISIBLE). */
-    private static final ConcurrentMap<IBinder, Boolean> APP_WINDOW_VISIBILITY = new ConcurrentHashMap<>();
+    private static final ConcurrentMap<IBinder, Boolean> APP_WINDOW_VISIBILITY = new BoundedVisibilityMap();
     /** token -> AppOps 是否允许该窗口显示 (WindowState#mAppOpVisibility). */
-    private static final ConcurrentMap<IBinder, Boolean> APP_OP_VISIBILITY = new ConcurrentHashMap<>();
+    private static final ConcurrentMap<IBinder, Boolean> APP_OP_VISIBILITY = new BoundedVisibilityMap();
+
+    private static final class BoundedVisibilityMap extends ConcurrentHashMap<IBinder, Boolean> {
+        @Override public Boolean put(IBinder token, Boolean value) {
+            Boolean old = super.put(token, value);
+            if (size() > VISIBILITY_CACHE_MAX) {
+                for (IBinder cached : keySet()) {
+                    if (!cached.equals(token)) {
+                        super.remove(cached);
+                        break;
+                    }
+                }
+            }
+            return old;
+        }
+    }
 
     /**
      * 悬浮窗不可见 / 关闭后延迟冻结的时间.
@@ -150,6 +166,15 @@ public class OverlayHandler {
             }
         } catch (Throwable throwable) {
             Log.e("OverlayHandler.onWindowRemoved", throwable);
+        }
+    }
+
+    private static void trim(ConcurrentMap<IBinder, Boolean> map) {
+        if (map.size() <= VISIBILITY_CACHE_MAX) return;
+        int remove = map.size() - VISIBILITY_CACHE_MAX;
+        for (IBinder token : map.keySet()) {
+            if (remove-- <= 0) break;
+            map.remove(token);
         }
     }
 }

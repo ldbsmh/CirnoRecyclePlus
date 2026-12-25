@@ -8,6 +8,7 @@ import nep.timeline.cirno.reflect.CakeHooker;
 import nep.timeline.cirno.reflect.CakeReflection;
 import nep.timeline.cirno.services.FreezerService;
 import nep.timeline.cirno.services.ProcessService;
+
 import nep.timeline.cirno.utils.PushUtils;
 import nep.timeline.cirno.utils.SystemChecker;
 import nep.timeline.cirno.virtuals.BroadcastRecord;
@@ -50,13 +51,12 @@ public class BroadcastDeliveryHook extends MethodHook {
                     Object intentField = CakeReflection.getObjectField(record, "intent");
                     if (intentField instanceof Intent) {
                         Intent intent = (Intent) intentField;
-                        String action = intent.getAction();
-                        if (PushUtils.isWakeAction(action)) {
+                        if (PushUtils.isVerificationAction(intent.getAction()) || PushUtils.isTrustedPush(record, intent)) {
                             String packageName = PushUtils.packageOf(intent);
-                            if (packageName == null && PushUtils.isVerificationAction(action))
+                            if (packageName == null && PushUtils.isVerificationAction(intent.getAction()))
                                 packageName = PushUtils.packageNameOfVerificationIntent(intent);
                             if (packageName != null)
-                                FreezerService.temporaryUnfreezeIfNeedByPackage(packageName, PushUtils.userIdOfBroadcastRecord(record), PushUtils.isVerificationAction(action) ? "安装校验" : "MESSAGE PUSH", PushUtils.PUSH_HOLD_MS);
+                                FreezerService.temporaryUnfreezeIfNeedByPackage(packageName, PushUtils.userIdOfBroadcastRecord(record), PushUtils.isVerificationAction(intent.getAction()) ? "安装校验" : "MESSAGE PUSH", PushUtils.PUSH_HOLD_MS);
                             return;
                         }
                     }

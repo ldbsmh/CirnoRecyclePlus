@@ -66,7 +66,9 @@ public class ActivityStatsHook extends MethodHook {
                     appRecord.getAppState().getActivities().add(activityRecord.getToken());
                     if (appRecord.getAppState().setVisible(true)) {
                         Log.d(appRecord.getPackageNameWithUser() + " 进入前台");
-                        FreezerService.thaw(appRecord);
+                        // updateActivityUsageStats 在 ActivityRecord.setState 的 WMS 锁栈中调用；
+                        // 这里只能用无锁快速解冻，避免与 FreezerService.LOCK 形成反向等待。
+                        FreezerService.temporaryUnfreezeFast(appRecord, "进入前台", 10_000L);
                     }
                     return;
                 }

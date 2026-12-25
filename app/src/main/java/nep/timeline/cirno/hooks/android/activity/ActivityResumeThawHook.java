@@ -110,6 +110,7 @@ public class ActivityResumeThawHook {
 
     /** 只关心 RESUMING / RESUMED, 两者都包含 "RESUM". */
     private static boolean isResumeState(String state) {
-        return state != null && state.contains("RESUM");
+        // 只认明确的接收/校验状态；单看 RESUM 会把 PAUSED/STOPPED 当解冻时机。
+        return state != null && (state.contains("RESUMING") || state.contains("RESUMED"));
     }
 }

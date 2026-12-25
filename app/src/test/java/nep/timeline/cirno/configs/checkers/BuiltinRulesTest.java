@@ -90,6 +90,9 @@ public class BuiltinRulesTest {
         settings.appOptions.put("com.android.systemui#0", allowed);
         assertFalse("硬保护名单下的面板开关永远 false",
                 AppConfigs.isSystemFreezeOption("com.android.systemui", 0));
+        settings.appOptions.put("android#0", allowed);
+        assertFalse("android 是 NEVER_FREEZABLE, 即使写了面板开关也永远 false",
+                AppConfigs.isSystemFreezeOption("android", 0));
         assertFalse("没配置时默认 false", AppConfigs.isSystemFreezeOption("com.miui.voiceassist", 0));
     }
 
@@ -98,6 +101,13 @@ public class BuiltinRulesTest {
         assertTrue(SystemAppGuard.isHardBlocked("com.miui.home"));
         assertTrue(SystemAppGuard.isHardBlocked("com.android.launcher3"));
         assertTrue(SystemAppGuard.isHardBlocked("com.mi.android.globallauncher"));
+        assertTrue(SystemAppGuard.isHardBlocked("com.sec.android.app.launcher"));
+        assertTrue(SystemAppGuard.isHardBlocked("com.hihonor.android.launcher"));
+        assertTrue(SystemAppGuard.isHardBlocked("net.oneplus.launcher"));
+        assertTrue(SystemAppGuard.isHardBlocked("com.android.server.telecom"));
+        assertTrue(SystemAppGuard.isHardBlocked("com.android.networkstack"));
+        assertTrue(SystemAppGuard.isHardBlocked("com.android.networkstack.tethering"));
+        assertTrue(SystemAppGuard.isHardBlocked("com.android.bluetooth"));
         assertFalse("普通系统应用不在硬保护名单", SystemAppGuard.isHardBlocked("com.miui.gallery"));
     }
 
@@ -117,10 +127,33 @@ public class BuiltinRulesTest {
         assertTrue(AppConfigs.isForceFreeze("com.example", 0));
         assertFalse(AppConfigs.isForceFreeze("com.other", 0));
 
-        // 写回时统一是 map (只写 true).
+        // 写回时保留 false 精确覆盖项, 不能让它回落到全局包名规则.
         String json = gson.toJson(modern);
         assertTrue(json.contains("\"com.example#0\":true"));
-        assertFalse(json.contains("com.other#0"));
+        assertTrue(json.contains("\"com.other#0\":false"));
+    }
+
+    @Test
+    public void adapterIsFailClosedAndPreservesFalseOverride() {
+        // 非布尔值不再被当成 true, 防止手写配置时意外放开硬保护.
+        ApplicationSettings parsed = gson.fromJson(
+                "{\"extraFreezeAllowedApps\":{\"com.string\":\"false\",\"com.number\":0,\"com.null\":null,\"com.object\":{}}}",
+                ApplicationSettings.class);
+        GlobalVars.applicationSettings = parsed;
+        assertFalse(AppConfigs.isForceFreeze("com.string", 0));
+        assertFalse(AppConfigs.isForceFreeze("com.number", 0));
+        assertFalse(AppConfigs.isForceFreeze("com.null", 0));
+        assertFalse(AppConfigs.isForceFreeze("com.object", 0));
+
+        parsed.extraFreezeAllowedApps.put("com.example", true);
+        parsed.extraFreezeAllowedApps.put("com.example#0", false);
+        parsed.extraFreezeAllowedApps.put("com.null-value", null);
+        String json = gson.toJson(parsed);
+        assertFalse("null 项不写回, 避免变成 false 精确覆盖", json.contains("com.null-value"));
+        ApplicationSettings roundTrip = gson.fromJson(json, ApplicationSettings.class);
+        GlobalVars.applicationSettings = roundTrip;
+        assertFalse("精确 false 覆盖裸包名 true", AppConfigs.isForceFreeze("com.example", 0));
+        assertTrue("其他用户仍受裸包名 true 影响", AppConfigs.isForceFreeze("com.example", 10));
     }
 
     @Test

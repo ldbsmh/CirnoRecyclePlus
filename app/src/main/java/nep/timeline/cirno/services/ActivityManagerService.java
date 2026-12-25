@@ -12,7 +12,14 @@ public class ActivityManagerService {
     public static volatile Object instance;
 
     public static Context getContext() {
-        return (Context) CakeReflection.getObjectField(instance, "mContext");
+        Object current = instance;
+        if (current == null)
+            return null;
+        try {
+            return (Context) CakeReflection.getObjectField(current, "mContext");
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
     public static ApplicationInfo getApplicationInfo(String packageName, int userId) {
@@ -45,6 +52,13 @@ public class ActivityManagerService {
     }
 
     public static Object getPidsSelfLocked() {
-        return CakeReflection.getObjectField(instance, "mPidsSelfLocked");
+        Object current = instance;
+        if (current == null)
+            return null;
+        try {
+            return CakeReflection.getObjectField(current, "mPidsSelfLocked");
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 }

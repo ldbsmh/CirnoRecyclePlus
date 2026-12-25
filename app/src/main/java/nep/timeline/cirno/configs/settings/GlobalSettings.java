@@ -28,6 +28,9 @@ public class GlobalSettings {
      */
     public int networkSpeedThresholdKbps = DEFAULT_NETWORK_SPEED_THRESHOLD_KBPS;
 
+    /** 是否启用系统 binder freezer 的状态回调（用于让 PowerManagerService 识别冻结进程）。 */
+    public boolean wakeLockManagementEnabled = true;
+
     /**
      * 校正后的网速豁免阈值 (KB/s); {@code <= 0} 表示关闭网速豁免.
      *

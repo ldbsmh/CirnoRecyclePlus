@@ -24,7 +24,7 @@ public class MemorySettings {
     public boolean enableCompact = true;
 
     /**
-     * 是否把匿名页换出到 zram / swap (向 memory.reclaim 写入 "N swap").
+     * 是否把匿名页换出到 zram / swap (向 memory.reclaim 写入 "N swappiness=200").
      *
      * <p>默认关闭: 只有设备确实配置了 swap / zram 时才有意义, 否则内核会返回 EINVAL,
      * 代码会自动回退到普通回收.

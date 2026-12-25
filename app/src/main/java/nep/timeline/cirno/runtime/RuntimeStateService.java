@@ -13,6 +13,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import nep.timeline.cirno.CommonConstants;
+import nep.timeline.cirno.GlobalVars;
 import nep.timeline.cirno.configs.ConfigManager;
 import nep.timeline.cirno.configs.checkers.AppConfigs;
 import nep.timeline.cirno.configs.settings.AppOptions;
@@ -88,10 +89,15 @@ public final class RuntimeStateService {
     private static long lastActionAtMs;
     private static String lastActionMessage = "";
     private static boolean writeFailedLogged;
-    /** 读取 RuntimeActions.json 失败时只提示一次 (调用方每 2 秒轮询, 不能刷屏日志). */
+    /** 读取 RuntimeActions.json 失败时只提示一次, 下次读取成功后恢复告警 (调用方每 2 秒轮询). */
     private static boolean actionsReadFailedLogged;
     /** 网速采样抛异常时只提示一次 (正常情况下 NetworkSpeedMonitor 自己会降级, 不应该走到这里). */
     private static boolean networkSampleFailedLogged;
+    private static final java.util.Set<String> APP_STATE_FAILED_KEYS = ConcurrentHashMap.newKeySet();
+    private static long lastActionsModified = Long.MIN_VALUE;
+    private static long lastActionsLength = Long.MIN_VALUE;
+    private static long lastBadActionsModified = Long.MIN_VALUE;
+    private static long lastBadActionsLength = Long.MIN_VALUE;
 
     private RuntimeStateService() {
     }
@@ -119,30 +125,49 @@ public final class RuntimeStateService {
             return;
 
         String json = readActionsFile(file);
-        if (json == null || json.trim().isEmpty())
+        if (json == null) {
+            lastActionsModified = Long.MIN_VALUE;
+            lastActionsLength = Long.MIN_VALUE;
             return;
+        }
+        if (json.trim().isEmpty()) {
+            file.delete();
+            return;
+        }
 
         try {
             RuntimeActions actions = RuntimeFiles.gson().fromJson(json, RuntimeActions.class);
-            if (actions == null)
+            if (actions == null) {
+                Log.w("启动时发现损坏的 RuntimeActions.json, 已删除");
+                file.delete();
+                lastActionsModified = Long.MIN_VALUE;
+                lastActionsLength = Long.MIN_VALUE;
                 return;
+            }
 
             if (Math.abs(actions.bootTimeMs - RuntimeFiles.bootTimeMs()) > RuntimeFiles.BOOT_TIME_TOLERANCE_MS) {
                 // 上一次开机留下的操作: 直接删掉, 绝不能执行.
                 file.delete();
+                lastActionsModified = Long.MIN_VALUE;
+                lastActionsLength = Long.MIN_VALUE;
                 return;
             }
 
             // 序号被手改成 0 / 负数 / 天文数字时, 直接丢弃文件并重建基线, 避免手动操作通道永久失效.
             if (!isSeqValid(actions.seq)) {
                 file.delete();
+                lastActionsModified = Long.MIN_VALUE;
+                lastActionsLength = Long.MIN_VALUE;
                 return;
             }
 
             if (actions.seq > lastExecutedSeq)
                 lastExecutedSeq = actions.seq;
-        } catch (RuntimeException ignored) {
-            // 文件坏了就当成没有; App 下一次写入会覆盖它.
+        } catch (RuntimeException e) {
+            Log.w("启动时发现损坏的 RuntimeActions.json, 已删除: " + e);
+            file.delete();
+            lastActionsModified = Long.MIN_VALUE;
+            lastActionsLength = Long.MIN_VALUE;
         }
     }
 
@@ -243,7 +268,10 @@ public final class RuntimeStateService {
             try {
                 FreezerService.reconcile(appRecord);
             } catch (Throwable throwable) {
-                Log.w("对齐冻结状态失败: " + throwable);
+                String failureKey = appRecord.getPackageName() + "#" + appRecord.getUserId();
+                if (APP_STATE_FAILED_KEYS.add("reconcile:" + failureKey)) {
+                    Log.w("对齐冻结状态失败: " + throwable);
+                }
             }
         }
     }
@@ -272,7 +300,10 @@ public final class RuntimeStateService {
                     state.apps.add(app);
             } catch (Throwable throwable) {
                 // 单个应用状态生成失败 (反射字段被回收等) 不能影响整个列表.
-                Log.w("生成应用运行状态失败: " + throwable);
+                String failureKey = appRecord.getPackageName() + "#" + appRecord.getUserId();
+                if (APP_STATE_FAILED_KEYS.add(failureKey)) {
+                    Log.w("生成应用运行状态失败 " + failureKey + ": " + throwable);
+                }
             }
         }
 
@@ -329,7 +360,15 @@ public final class RuntimeStateService {
             // AppState, 这样状态文件显示的值和冻结判断用的值是同一份, 不会对不上.
             // 写进状态文件前量化到 1 KB/s: 精确字节/秒会让「去掉时间戳的内容签名」只要有
             // 后台流量就每 2 秒变一次, 磁盘写入量翻几倍; 界面也只展示到 KB 级.
-            app.networkSpeedBps = quantizeNetworkSpeed(sampleNetworkSpeed(appState, appRecord.getUid()));
+            AppOptions options = AppConfigs.getOptions(appRecord.getPackageName(), appRecord.getUserId());
+            int threshold = GlobalVars.globalSettings == null
+                    ? 0 : GlobalVars.globalSettings.effectiveNetworkSpeedThresholdKbps();
+            if (threshold > 0 && options.allowNetworkSpeedExemption)
+                app.networkSpeedBps = quantizeNetworkSpeed(sampleNetworkSpeed(appState, appRecord.getUid()));
+            else {
+                appState.setNetworkSpeedBps(0L);
+                app.networkSpeedBps = 0L;
+            }
         }
         // 内存: 15 秒限频 + 量化到 1 MB, 避免状态文件签名每 2 秒都变 (见 MEMORY_SAMPLE_INTERVAL_MS).
         // 注意这里在 live == 0 提前返回之后, 不会为「没在运行的应用」多做一次 IO.
@@ -498,22 +537,52 @@ public final class RuntimeStateService {
         if (!file.exists())
             return false;
 
-        String json = readActionsFile(file);
-        if (json == null || json.trim().isEmpty())
+        long modified = file.lastModified();
+        long length = file.length();
+        if (modified == lastActionsModified && length == lastActionsLength)
             return false;
+        lastActionsModified = modified;
+        lastActionsLength = length;
+
+        String json = readActionsFile(file);
+        if (json == null) {
+            lastActionsModified = Long.MIN_VALUE;
+            lastActionsLength = Long.MIN_VALUE;
+            return false;
+        }
+        if (json.trim().isEmpty()) {
+            file.delete();
+            lastActionsModified = Long.MIN_VALUE;
+            lastActionsLength = Long.MIN_VALUE;
+            return false;
+        }
 
         RuntimeActions actions;
         try {
             actions = RuntimeFiles.gson().fromJson(json, RuntimeActions.class);
         } catch (RuntimeException e) {
+            logBadActionsOnce(modified, length, "手动操作文件 JSON 损坏, 已删除: " + e);
+            file.delete();
+            lastActionsModified = Long.MIN_VALUE;
+            lastActionsLength = Long.MIN_VALUE;
             return false;
         }
-        if (actions == null)
+        if (actions == null) {
+            logBadActionsOnce(modified, length, "手动操作文件内容为空或格式错误, 已删除");
+            file.delete();
+            lastActionsModified = Long.MIN_VALUE;
+            lastActionsLength = Long.MIN_VALUE;
             return false;
+        }
+        lastBadActionsModified = Long.MIN_VALUE;
+        lastBadActionsLength = Long.MIN_VALUE;
+        actionsReadFailedLogged = false;
 
         // 上一次开机残留的操作: 直接删掉, 绝对不能执行.
         if (Math.abs(actions.bootTimeMs - RuntimeFiles.bootTimeMs()) > RuntimeFiles.BOOT_TIME_TOLERANCE_MS) {
             file.delete();
+            lastActionsModified = Long.MIN_VALUE;
+            lastActionsLength = Long.MIN_VALUE;
             return false;
         }
 
@@ -522,12 +591,18 @@ public final class RuntimeStateService {
             lastExecutedSeq = 0L;
             Log.w("手动操作文件序号非法 (seq=" + actions.seq + "), 已删除并重置基线");
             file.delete();
+            lastActionsModified = Long.MIN_VALUE;
+            lastActionsLength = Long.MIN_VALUE;
             return false;
         }
 
         // 启动基线已经在 initializeActionBaseline() 里登记过, 这里只执行更新的批次.
-        if (actions.seq <= lastExecutedSeq)
+        if (actions.seq <= lastExecutedSeq) {
+            file.delete();
+            lastActionsModified = Long.MIN_VALUE;
+            lastActionsLength = Long.MIN_VALUE;
             return false;
+        }
 
         lastExecutedSeq = actions.seq;
         boolean executed = false;
@@ -557,7 +632,19 @@ public final class RuntimeStateService {
         lastActionAtMs = System.currentTimeMillis();
         lastActionMessage = messages.length() == 0 ? "没有可执行的操作" : messages.toString();
         Log.i("执行 App 手动操作: " + lastActionMessage);
+        file.delete();
+        lastActionsModified = Long.MIN_VALUE;
+        lastActionsLength = Long.MIN_VALUE;
         return executed;
+    }
+
+    private static void logBadActionsOnce(long modified, long length, String message) {
+        if (modified == lastBadActionsModified && length == lastBadActionsLength)
+            return;
+        lastBadActionsModified = modified;
+        lastBadActionsLength = length;
+        actionsReadFailedLogged = true;
+        Log.w(message);
     }
 
     private static String execute(RuntimeAction action) {

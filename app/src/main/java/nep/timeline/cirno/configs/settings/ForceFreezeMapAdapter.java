@@ -50,8 +50,8 @@ public class ForceFreezeMapAdapter
             JsonObject object = json.getAsJsonObject();
             for (Map.Entry<String, JsonElement> entry : object.entrySet()) {
                 JsonElement value = entry.getValue();
-                boolean enabled = !(value != null && value.isJsonPrimitive() && value.getAsJsonPrimitive().isBoolean())
-                        || value.getAsBoolean();
+                boolean enabled = value != null && value.isJsonPrimitive()
+                        && value.getAsJsonPrimitive().isBoolean() && value.getAsBoolean();
                 result.put(entry.getKey(), enabled);
             }
         }
@@ -65,9 +65,10 @@ public class ForceFreezeMapAdapter
             for (Map.Entry<String, Boolean> entry : src.entrySet()) {
                 if (entry.getKey() == null)
                     continue;
-                // 只写 true: false 等于没开启, 不占配置体积, 也避免用户看到一堆 false 困惑.
-                if (Boolean.TRUE.equals(entry.getValue()))
-                    object.add(entry.getKey(), new JsonPrimitive(true));
+                // true / false 都保留: 手写的 "包名#uid": false 用来覆盖裸包名的 true,
+                // 若只写 true, 下一次保存就会把精确关闭项删掉. null 没有意义, 直接跳过.
+                if (entry.getValue() != null)
+                    object.add(entry.getKey(), new JsonPrimitive(entry.getValue()));
             }
         }
         return object;

@@ -36,6 +36,7 @@ public class ConfigFileObserver extends FileObserver {
                 handler.postDelayed(() -> {
                     // 目录被删除/移动后, 内核会移除 inotify watch; 必须重新注册,
                     // 否则之后 App 再写配置永远收不到事件 (热更新静默失效).
+                    stopWatching();
                     reInit();
                     try {
                         startWatching();

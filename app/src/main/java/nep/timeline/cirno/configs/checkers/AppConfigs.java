@@ -69,7 +69,7 @@ public class AppConfigs {
      * {@link #isForceFreeze}, 见它的注释.
      */
     public static boolean isSystemFreezeOption(String pkg, int userId) {
-        if (pkg == null || SystemAppGuard.isHardBlocked(pkg))
+        if (pkg == null || SystemAppGuard.isHardBlocked(pkg) || SystemAppGuard.isNeverFreezable(pkg))
             return false;
         return getOptions(pkg, userId).freezeSystemApp;
     }

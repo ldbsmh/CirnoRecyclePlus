@@ -67,7 +67,8 @@ object RuntimeClient {
                 lastError = null
                 return null
             }
-            if (state.updatedAtMs <= 0L || System.currentTimeMillis() - state.updatedAtMs > MAX_STATE_AGE_MS) {
+            val age = System.currentTimeMillis() - state.updatedAtMs
+            if (state.updatedAtMs <= 0L || age < 0L || age > MAX_STATE_AGE_MS) {
                 lastError = "运行状态已过期 (模块可能没有在运行)"
                 return null
             }

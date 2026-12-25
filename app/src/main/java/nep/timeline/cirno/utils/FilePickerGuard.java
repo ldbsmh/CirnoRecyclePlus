@@ -108,7 +108,7 @@ public final class FilePickerGuard {
             // 系统还没就绪 / PackageManager 暂时不可用: 保持上一次的结果, 稍后重试.
         }
 
-        if (ready) {
+        if (ready && !pickers.isEmpty()) {
             resolvedPickers = Collections.unmodifiableSet(pickers);
             REFRESH_SCHEDULED.set(false);
             scheduleRefresh(REFRESH_INTERVAL_MS);

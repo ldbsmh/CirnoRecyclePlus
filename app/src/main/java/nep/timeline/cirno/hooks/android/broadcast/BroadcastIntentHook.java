@@ -138,7 +138,7 @@ public class BroadcastIntentHook {
                 return;
 
             String action = intent.getAction();
-            if (!PushUtils.isWakeAction(action))
+            if (!(PushUtils.isVerificationAction(action) || PushUtils.isTrustedPush(args, intent)))
                 return;
 
             String packageName = PushUtils.packageOf(intent);

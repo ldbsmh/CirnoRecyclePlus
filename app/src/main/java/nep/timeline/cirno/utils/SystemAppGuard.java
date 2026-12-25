@@ -42,7 +42,15 @@ public final class SystemAppGuard {
             "com.oppo.launcher",
             "com.coloros.launcher",
             "com.bbk.launcher2",
-            "com.huawei.android.launcher"
+            "com.huawei.android.launcher",
+            "com.sec.android.app.launcher",
+            "com.hihonor.android.launcher",
+            "net.oneplus.launcher",
+            // 核心系统服务: 冻住后可能直接导致通话 / 网络 / 蓝牙异常.
+            "com.android.server.telecom",
+            "com.android.networkstack",
+            "com.android.networkstack.tethering",
+            "com.android.bluetooth"
     );
 
     /**

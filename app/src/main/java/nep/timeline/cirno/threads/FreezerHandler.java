@@ -13,6 +13,11 @@ public class FreezerHandler {
             handler.removeMessages(0, appRecord);
     }
 
+    /** 判断应用是否仍有一条尚未执行的冻结消息。 */
+    public static boolean hasAppMessage(AppRecord appRecord) {
+        return appRecord != null && handler.hasMessages(0, appRecord);
+    }
+
     public static void sendFreezeMessage(AppRecord appRecord, long delay) {
         if (handler.hasMessages(0, appRecord))
             return;

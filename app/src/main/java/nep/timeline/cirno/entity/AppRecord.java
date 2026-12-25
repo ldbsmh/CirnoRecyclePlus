@@ -1,6 +1,7 @@
 package nep.timeline.cirno.entity;
 
 import android.content.pm.ApplicationInfo;
+import android.os.Process;
 import android.os.SystemClock;
 
 import java.util.List;
@@ -93,14 +94,23 @@ public class AppRecord {
         if (packageName == null)
             return true;
 
+        // 用户自己加的「强制保护」优先级最高: 连「强制忽略保护规则」也不能覆盖它.
+        if (AppConfigs.isExtraProtected(packageName, userId))
+            return true;
+
+        // 系统共享 uid (1000 / 1001 等, 与 SystemUI / 设置 / 电话 / 蓝牙共用) 默认保护.
+        // 只有用户明确打开「强制忽略保护规则」才放行; 放行后 FreezerService 只冻结目标进程,
+        // 不按整个 uid 断网 / 移闹钟 / 上报冻结, 避免影响共享该 uid 的其他系统组件.
+        if (uid < Process.FIRST_APPLICATION_UID) {
+            if (honorForceFreeze && AppConfigs.isForceFreeze(packageName, userId))
+                return false;
+            return true;
+        }
+
         // 手写的「强制忽略保护规则」: 连硬保护名单一起放开 (用户明确要求, 风险自负).
         // 只有 SystemAppGuard.NEVER_FREEZABLE (android / system_server 自身) 不会走到这里.
         if (honorForceFreeze && AppConfigs.isForceFreeze(packageName, userId))
             return false;
-
-        // 用户自己加的「强制保护」优先级最高: 连内置规则里能放行的应用也一律保护.
-        if (AppConfigs.isExtraProtected(packageName, userId))
-            return true;
         // 当前输入法必须永久保护: 输入法被冻时系统发不出 show 请求, 没有安全的唤醒路径.
         // 按包名判断, 这样开机兜底 (InputMethodData.refreshFromSettings) 建立的保护也能命中.
         if (InputMethodData.isCurrentInputMethodPackage(packageName))

@@ -51,7 +51,8 @@ public class RecorderEventHook extends MethodHook {
                     if (appRecord == null)
                         continue;
 
-                    RecordingHandler.call(appRecord, event, riid);
+                    if (event == RecordingHandler.RECORDER_STATE_STARTED)
+                        RecordingHandler.call(appRecord, event, riid);
                 }
             }
         };

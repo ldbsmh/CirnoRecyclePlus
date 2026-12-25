@@ -36,6 +36,12 @@ public class ConfigManagerJson {
      */
     private long lastGlobalModified = Long.MIN_VALUE;
     private long lastApplicationModified = Long.MIN_VALUE;
+    private long lastGlobalLength = Long.MIN_VALUE;
+    private long lastApplicationLength = Long.MIN_VALUE;
+    private long lastGlobalObservedModified = Long.MIN_VALUE;
+    private long lastApplicationObservedModified = Long.MIN_VALUE;
+    private long lastGlobalObservedLength = Long.MIN_VALUE;
+    private long lastApplicationObservedLength = Long.MIN_VALUE;
 
     private long modified(String name) {
         File file = new File(GlobalVars.CONFIG_DIR, name);
@@ -43,8 +49,12 @@ public class ConfigManagerJson {
     }
 
     private void rememberModified() {
+        File globalFile = new File(GlobalVars.CONFIG_DIR, globalSettingsName);
+        File applicationFile = new File(GlobalVars.CONFIG_DIR, applicationSettingsName);
         lastGlobalModified = modified(globalSettingsName);
         lastApplicationModified = modified(applicationSettingsName);
+        lastGlobalLength = globalFile.exists() ? globalFile.length() : 0L;
+        lastApplicationLength = applicationFile.exists() ? applicationFile.length() : 0L;
     }
 
     /**
@@ -56,12 +66,28 @@ public class ConfigManagerJson {
         synchronized (ioLock) {
             long globalModified = modified(globalSettingsName);
             long applicationModified = modified(applicationSettingsName);
-            if (globalModified == lastGlobalModified && applicationModified == lastApplicationModified)
+            File globalFile = new File(GlobalVars.CONFIG_DIR, globalSettingsName);
+            File applicationFile = new File(GlobalVars.CONFIG_DIR, applicationSettingsName);
+            long globalLength = globalFile.exists() ? globalFile.length() : 0L;
+            long applicationLength = applicationFile.exists() ? applicationFile.length() : 0L;
+            if (globalModified == lastGlobalModified && applicationModified == lastApplicationModified
+                    && globalLength == lastGlobalLength && applicationLength == lastApplicationLength)
                 return;
 
+            boolean sameFailedSnapshot = globalModified == lastGlobalObservedModified
+                    && applicationModified == lastApplicationObservedModified
+                    && globalLength == lastGlobalObservedLength
+                    && applicationLength == lastApplicationObservedLength;
+            if (sameFailedSnapshot)
+                return;
+            lastGlobalObservedModified = globalModified;
+            lastApplicationObservedModified = applicationModified;
+            lastGlobalObservedLength = globalLength;
+            lastApplicationObservedLength = applicationLength;
+
             Log.i("检测到配置文件变化 (mtime), 重新加载");
-            readConfigInternal();
-            rememberModified();
+            if (readConfigInternal())
+                rememberModified();
         }
     }
 
@@ -74,32 +100,38 @@ public class ConfigManagerJson {
      */
     public void readConfig() {
         synchronized (ioLock) {
-            readConfigInternal();
-            rememberModified();
+            if (readConfigInternal())
+                rememberModified();
         }
     }
 
-    private void readConfigInternal() {
+    private boolean readConfigInternal() {
+        boolean success = true;
+        boolean globalMissing = false;
+        boolean applicationMissing = false;
         try {
             File globalFile = new File(GlobalVars.CONFIG_DIR, globalSettingsName);
             if (!globalFile.exists()) {
+                globalMissing = true;
                 if (GlobalVars.globalSettings == null)
                     GlobalVars.globalSettings = new GlobalSettings();
-                saveConfig();
             } else if (!applyGlobalSettings(RWUtils.readConfig(globalFile.getAbsolutePath()))) {
                 Log.w("GlobalSettings.json 读取失败或内容不完整, 保留上一次的配置");
+                success = false;
             }
 
             File applicationFile = new File(GlobalVars.CONFIG_DIR, applicationSettingsName);
             if (!applicationFile.exists()) {
+                applicationMissing = true;
                 if (GlobalVars.applicationSettings == null)
                     GlobalVars.applicationSettings = new ApplicationSettings();
-                saveConfig();
             } else if (!applyApplicationSettings(RWUtils.readConfig(applicationFile.getAbsolutePath()))) {
                 Log.w("ApplicationSettings.json 读取失败或内容不完整, 保留上一次的配置");
+                success = false;
             }
         } catch (RuntimeException e) {
             Log.w("读取配置异常, 保留上一次的配置: " + e);
+            success = false;
         }
 
         // 极端情况下 (首次启动且文件都读失败) 也要保证非 null, 避免调用方 NPE.
@@ -107,6 +139,15 @@ public class ConfigManagerJson {
             GlobalVars.globalSettings = new GlobalSettings();
         if (GlobalVars.applicationSettings == null)
             GlobalVars.applicationSettings = new ApplicationSettings();
+        if (success && (globalMissing || applicationMissing)) {
+            try {
+                saveConfigInternal();
+            } catch (RuntimeException e) {
+                Log.w("创建默认配置文件失败: " + e);
+                success = false;
+            }
+        }
+        return success;
     }
 
     private boolean applyGlobalSettings(String json) {
@@ -140,7 +181,9 @@ public class ConfigManagerJson {
     public void saveConfig() {
         synchronized (ioLock) {
             saveConfigInternal();
-            rememberModified();
+            if (new File(GlobalVars.CONFIG_DIR, globalSettingsName).exists()
+                    && new File(GlobalVars.CONFIG_DIR, applicationSettingsName).exists())
+                rememberModified();
         }
     }
 

@@ -159,8 +159,9 @@ public class ProcessService {
                     // reset 会把 reportedFrozen 清掉, 系统会一直以为这个 uid 还冻着.
                     appEmpty = true;
                 } else {
-                    appRecord.setFrozen(hasFrozenProcess(appRecord));
+                    appRecord.setFrozen(allProcessesFrozen(appRecord));
                 }
+                AppService.invalidateUid(uid);
             }
         }
 
@@ -201,20 +202,32 @@ public class ProcessService {
                 } catch (Throwable throwable) {
                     Log.w("更新应用冻结状态失败: " + throwable);
                 }
-                if (resetAfter)
-                    target.reset();
+                if (resetAfter) {
+                    boolean idle;
+                    synchronized (lock) {
+                        idle = target.getProcessRecords().isEmpty();
+                        if (idle)
+                            target.reset();
+                    }
+                    if (idle)
+                        AppService.dropIfIdle(target);
+                }
             });
         }
 
         return appRecord;
     }
 
-    private static boolean hasFrozenProcess(AppRecord appRecord) {
+    private static boolean allProcessesFrozen(AppRecord appRecord) {
+        boolean hasLive = false;
         for (ProcessRecord processRecord : appRecord.getProcessRecords()) {
-            if (processRecord != null && !processRecord.isDeathProcess() && processRecord.isFrozen())
-                return true;
+            if (processRecord == null || processRecord.isDeathProcess())
+                continue;
+            hasLive = true;
+            if (!processRecord.isFrozen())
+                return false;
         }
-        return false;
+        return hasLive;
     }
 
     public static ProcessRecord getProcessRecord(Object record) {
@@ -246,13 +259,19 @@ public class ProcessService {
     }
 
     public static ProcessRecord getProcessRecordByPid(int pid) {
-        ProcessRecord processRecord;
-        Object mPidsSelfLocked = ActivityManagerService.getPidsSelfLocked();
-        if (mPidsSelfLocked == null)
+        if (pid <= 0)
             return null;
-        synchronized (mPidsSelfLocked) {
-            processRecord = getProcessRecord(CakeReflection.callMethod(mPidsSelfLocked, "get", pid));
+        try {
+            Object mPidsSelfLocked = ActivityManagerService.getPidsSelfLocked();
+            if (mPidsSelfLocked == null)
+                return null;
+            synchronized (mPidsSelfLocked) {
+                Object record = CakeReflection.callMethod(mPidsSelfLocked, "get", pid);
+                return record == null ? null : getProcessRecord(record);
+            }
+        } catch (Throwable ignored) {
+            // AMS 还没初始化 / 该 ROM 的 pid map 不可读时，不影响系统原始 kill 路径。
+            return null;
         }
-        return processRecord;
     }
 }

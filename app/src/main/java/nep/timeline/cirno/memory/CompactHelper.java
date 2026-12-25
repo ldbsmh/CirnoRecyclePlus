@@ -2,6 +2,8 @@ package nep.timeline.cirno.memory;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 import nep.timeline.cirno.log.Log;
 import nep.timeline.cirno.reflect.CakeReflection;
@@ -18,7 +20,7 @@ import nep.timeline.cirno.virtuals.ProcessRecord;
  *
  * <p>不同 Android 版本 compactApp 的签名不完全一致, 因此按
  * "方法名 compactApp + 第一个参数为 com.android.server.am.ProcessRecord" 动态解析,
- * 后续参数按类型填充: {@code boolean} 传 true (强制), {@code int} 传压缩来源常量.
+ * 后续参数按类型填充: {@code boolean} 传 false (遵守系统节流), {@code int} 传压缩来源常量.
  * 解析失败或调用失败只打日志, 不影响 L0 的 memory.reclaim.
  *
  * <p>注意: 该调用会读 ProcessRecord 的 pid 等字段, 这里按框架习惯持有 mProcLock 再调用.
@@ -30,6 +32,13 @@ public class CompactHelper {
     private static boolean disabledLogged = false;
     private static boolean methodResolved = false;
     private static Method compactMethod;
+    private static final long COMPACT_INTERVAL_MS = 10L * 60_000L;
+    private static final int MAX_COMPACT_KEYS = 512;
+    private static final Map<String, Long> LAST_COMPACT = new LinkedHashMap<String, Long>(64, 0.75f, true) {
+        @Override protected boolean removeEldestEntry(Map.Entry<String, Long> eldest) {
+            return size() > MAX_COMPACT_KEYS;
+        }
+    };
 
     private CompactHelper() {
     }
@@ -63,6 +72,14 @@ public class CompactHelper {
 
         int source = getCompactSource(optimizer.getClass());
         Object record = processRecord.getInstance();
+        long now = android.os.SystemClock.elapsedRealtime();
+        String compactKey = processRecord.getPid() + "#" + processRecord.getStartTime();
+        synchronized (LAST_COMPACT) {
+            Long previous = LAST_COMPACT.get(compactKey);
+            if (previous != null && now - previous < COMPACT_INTERVAL_MS)
+                return false;
+            LAST_COMPACT.put(compactKey, now);
+        }
 
         try {
             Object procLock = getProcLock();
@@ -75,6 +92,7 @@ public class CompactHelper {
             }
             return true;
         } catch (Throwable throwable) {
+            synchronized (LAST_COMPACT) { LAST_COMPACT.remove(compactKey); }
             Log.d("内存压缩 " + processRecord.getProcessName() + " 失败: " + throwable);
             return false;
         }
@@ -128,7 +146,7 @@ public class CompactHelper {
         for (int i = 1; i < parameterTypes.length; i++) {
             Class<?> type = parameterTypes[i];
             if (type == boolean.class) {
-                args[i] = true;              // shouldForceCompact
+                args[i] = false;             // 不绕过系统的压缩节流
             } else if (type == int.class) {
                 args[i] = source;            // CompactSource
             } else if (type.isEnum()) {

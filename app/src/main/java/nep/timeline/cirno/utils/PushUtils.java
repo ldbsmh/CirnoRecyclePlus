@@ -2,6 +2,16 @@ package nep.timeline.cirno.utils;
 
 import android.content.ComponentName;
 import android.content.Intent;
+import android.content.Context;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManager;
+import android.os.Binder;
+
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+import nep.timeline.cirno.services.ActivityManagerService;
+import nep.timeline.cirno.services.FreezerService;
 
 /**
  * 推送相关 action 的识别.
@@ -57,25 +67,80 @@ public final class PushUtils {
     private PushUtils() {
     }
 
-    /** 是否是安装校验类 action (需要唤醒 verifier 进程). */
+    /** 安装校验广播不是应用推送，单独放行。 */
     public static boolean isVerificationAction(String action) {
-        if (action == null || action.isEmpty())
-            return false;
-        for (String wakeAction : WAKE_ACTIONS) {
-            if (wakeAction.equals(action))
-                return true;
-        }
+        if (action == null) return false;
+        for (String wake : WAKE_ACTIONS) if (wake.equals(action)) return true;
         return false;
     }
 
-    /**
-     * 是否是「需要临时解冻目标应用」的广播动作: 推送类 + 安装校验类.
-     *
-     * <p>广播侧三个 hook (BroadcastIntentHook / BroadcastSkipHook / BroadcastDeliveryHook)
-     * 统一用这个判断, 保证校验广播也能像推送那样先解冻再投递.
-     */
     public static boolean isWakeAction(String action) {
         return isPushAction(action) || isVerificationAction(action);
+    }
+
+    private static final int SENDER_CACHE_MAX = 128;
+    private static final long SENDER_CACHE_MS = 300_000L;
+    private static final java.util.Set<String> KNOWN_SENDERS = java.util.Set.of(
+            "com.google.android.gms", "com.google.android.gsf", "com.huawei.hwid",
+            "com.xiaomi.xmsf", "com.vivo.vms", "com.oppo.rom");
+    private static final Map<String, Long> TRUSTED_SENDERS = new LinkedHashMap<>(16, .75f, true) {
+        @Override protected boolean removeEldestEntry(Map.Entry<String, Long> eldest) { return size() > SENDER_CACHE_MAX; }
+    };
+
+    /** 已知发信方、同用户安装的其他应用或系统共享 UID；不能按一个应用的身份替代另一个应用。 */
+    public static boolean isTrustedPush(Object source, Intent intent) {
+        if (source == null || intent == null || !isPushAction(intent.getAction())) return false;
+        String sender = stringField(source, "callerPackage");
+        if (sender == null) sender = stringField(source, "callingPackage");
+        Object recordedUid = field(source, "callingUid");
+        if (!(recordedUid instanceof Integer)) recordedUid = field(source, "callerUid");
+        if (sender == null || !(recordedUid instanceof Integer)) return false;
+        int callerUid = (Integer) recordedUid;
+        if (callerUid <= 0) return false;
+        int senderUser = PKGUtils.getUserId(callerUid);
+        int targetUser = userIdOfBroadcastRecord(source);
+        if (targetUser >= 0 && targetUser != senderUser) return false;
+        if (KNOWN_SENDERS.contains(sender) && callerUid != 1000) return true;
+        long now = android.os.SystemClock.elapsedRealtime();
+        String cacheKey = sender + "#" + callerUid;
+        synchronized (TRUSTED_SENDERS) {
+            Long until = TRUSTED_SENDERS.get(cacheKey);
+            if (until != null) { if (until >= now) return true; TRUSTED_SENDERS.remove(cacheKey); }
+        }
+        Context context = ActivityManagerService.getContext();
+        if (context == null) return false;
+        try {
+            PackageManager pm = context.getPackageManager();
+            ApplicationInfo app = pm.getApplicationInfo(sender, 0);
+            String[] packages = pm.getPackagesForUid(callerUid);
+            // Compare app ID from the caller UID; a work-profile sender has a non-zero user offset.
+            int senderAppId = callerUid % 100000;
+            boolean trusted = senderUser == PKGUtils.getUserId(app.uid) && callerUid != app.uid
+                    && (senderAppId == 1000 || (packages != null && java.util.Arrays.asList(packages).contains(sender)));
+            if (trusted) synchronized (TRUSTED_SENDERS) { TRUSTED_SENDERS.put(cacheKey, now + SENDER_CACHE_MS); }
+            return trusted;
+        } catch (Throwable ignored) { return false; }
+    }
+
+    private static String stringField(Object source, String field) {
+        try { Object value = field(source, field); return value instanceof String ? (String) value : null; }
+        catch (Throwable ignored) { return null; }
+    }
+
+    private static Object field(Object source, String field) {
+        try { return nep.timeline.cirno.reflect.CakeReflection.getObjectField(source, field); }
+        catch (Throwable ignored) { return null; }
+    }
+
+    public static boolean isTrustedPush(Object[] args, Intent intent) {
+        if (args == null) return false;
+        for (Object arg : args) {
+            if (arg == null || arg instanceof Intent) continue;
+            String name = arg.getClass().getName();
+            if (name.endsWith("BroadcastRecord") || name.endsWith("ReferrerIntent"))
+                return isTrustedPush(arg, intent);
+        }
+        return false;
     }
 
     /** 是否是推送类 action. */

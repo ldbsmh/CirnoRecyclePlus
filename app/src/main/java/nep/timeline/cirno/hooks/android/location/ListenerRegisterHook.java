@@ -1,6 +1,5 @@
 package nep.timeline.cirno.hooks.android.location;
 
-import android.location.LocationManager;
 import android.location.LocationRequest;
 import android.os.Binder;
 import android.os.IBinder;
@@ -41,8 +40,8 @@ public class ListenerRegisterHook extends MethodHook {
         return new CakeHooker.Callback() {
             @Override
             public void call(CakeHooker.AfterHookCallback callback) {
-                boolean isGPS = LocationManager.GPS_PROVIDER.equals(callback.getArgs()[0]);
-                if (!isGPS)
+                String provider = (String) callback.getArgs()[0];
+                if (provider == null || provider.isEmpty())
                     return;
 
                 String packageName = (String) callback.getArgs()[3];

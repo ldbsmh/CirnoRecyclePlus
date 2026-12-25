@@ -80,9 +80,9 @@ del_prop() {
 }
 
 is_xiaomi() {
-    combined="$(get_prop ro.product.brand) $(get_prop ro.product.manufacturer) $(get_prop ro.miui.ui.version.name) $(get_prop ro.mi.os.version.name)"
-    combined="$(echo "$combined" | tr 'A-Z' 'a-z')"
-    case "$combined" in
+    _ix_combined="$(get_prop ro.product.brand) $(get_prop ro.product.manufacturer) $(get_prop ro.miui.ui.version.name) $(get_prop ro.mi.os.version.name)"
+    _ix_combined="$(echo "$_ix_combined" | tr 'A-Z' 'a-z')"
+    case "$_ix_combined" in
         *xiaomi* | *redmi* | *poco* | *hyperos* | *miui*) return 0 ;;
     esac
     # recovery 里 getprop 可能读不到系统属性，再从 build.prop 兜底.
@@ -156,7 +156,7 @@ millet_present() {
     if command -v lsmod >/dev/null 2>&1; then
         lsmod 2>/dev/null | grep -qi 'millet' && return 0
     fi
-    getprop 2>/dev/null | grep -qi 'millet' && return 0
+    getprop 2>/dev/null | grep -Eqi '^\[[^]]*millet[^]]*\]:' && return 0
     service list 2>/dev/null | grep -Eqi 'greez|millet' && return 0
     ps -A 2>/dev/null | grep -Eqi '[m]illet|[g]reeze' && return 0
     return 1
@@ -223,7 +223,14 @@ backup_has_value() {
 backup_valid() {
     [ -s "$BACKUP" ] || return 1
     for _bv_name in $KNOWN_PROPS; do
-        grep -q "^$_bv_name=" "$BACKUP" 2>/dev/null || return 1
+        _bv_found=0
+        while IFS='=' read -r _bv_key _bv_val; do
+            if [ "$_bv_key" = "$_bv_name" ]; then
+                _bv_found=1
+                break
+            fi
+        done <"$BACKUP"
+        [ "$_bv_found" -eq 1 ] || return 1
     done
     return 0
 }
@@ -473,7 +480,6 @@ print_status() {
     millet_active && _ps_active=1
     other_millet_module >/dev/null 2>&1 && _ps_other=1
     is_disabled && _ps_disabled=1
-    [ -f "$MARKER" ] && _ps_disabled=1
     kernel_loaded && _ps_loaded=1
     [ -s "$BACKUP" ] && _ps_backup=1
     [ "$_ps_active" -eq 1 ] && [ "$_ps_disabled" -eq 0 ] && _ps_conflict=1
@@ -594,9 +600,6 @@ disable_millet() {
         echo "- 本机没有可用的禁用手段（无 persist 属性、分区里也没有 .ko），只记录禁用意图，不再自动重复尝试"
     fi
     echo "- 已备份原始属性；可在 App「设置 → 小米兼容」恢复"
-    if [ "$_dm_overlay_rc" -eq 1 ]; then
-        echo "ERROR=OVERLAY_FAILED"
-    fi
     return 0
 }
 
@@ -636,7 +639,7 @@ enable_millet() {
     fi
     if [ "$_em_overlay_ok" -ne 0 ]; then
         echo "ERROR=OVERLAY_RESTORE_FAILED"
-        echo "- 部分覆盖文件未删除；消重启后仍可能隐藏系统 millet，请重试"
+        echo "- 部分覆盖文件未删除；下次重启后仍可能隐藏系统 millet，请重试"
         return 1
     fi
     return 0

@@ -228,7 +228,7 @@ public class CgroupMemory {
     /**
      * 尝试从指定 cgroup 目录回收 {@code bytes} 字节.
      *
-     * @param swap 是否允许把匿名页换出到 zram / swap (向 memory.reclaim 写入 "N swap")
+     * @param swap 是否允许把匿名页换出到 zram / swap (向 memory.reclaim 写入 "N swappiness=200")
      * @return 实际观察到的回收量 (字节); {@link #RESULT_UNSUPPORTED} 表示内核没有该接口;
      * {@link #RESULT_FAILED} 表示写入失败 (EBUSY / EAGAIN / EINVAL, 通常是已经没东西可回收).
      */
@@ -244,7 +244,7 @@ public class CgroupMemory {
 
         boolean ok;
         if (swap) {
-            ok = writeReclaim(reclaimFile, bytes + " swap");
+            ok = writeReclaim(reclaimFile, bytes + " swappiness=200");
             if (!ok) {
                 // 没有 swap / zram, 或者内核不支持 swap 参数: 回退到普通回收.
                 ok = writeReclaim(reclaimFile, Long.toString(bytes));

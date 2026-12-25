@@ -110,14 +110,15 @@ public class MemoryService {
 
     private static void tick(MemorySettings settings) {
         if (!settings.enabled) {
-            ForegroundGuard.restore();
+            if (!settings.dryRun)
+                ForegroundGuard.restore();
             WATERMARK.reset();
             lastLevel = -1;
             return;
         }
 
         // 深度回收如果配置为「不看压力」，即使 PSI 不可用也要按冻结时长检查。
-        if (settings.reapFrozenChildren && !settings.reapOnlyUnderPressure)
+        if (settings.reapFrozenChildren && !settings.reapOnlyUnderPressure && !settings.dryRun)
             ProcessReaper.reap(settings);
 
         if (!CgroupMemory.isAvailable() && !PsiMonitor.isSupported() && !settings.watermarkFallback) {
@@ -135,7 +136,9 @@ public class MemoryService {
         }
 
         // 前台压制由开关直接驱动, 不依赖 PSI: 只要打开就保持软上限.
-        if (settings.foregroundGuard) {
+        if (settings.dryRun) {
+            // dryRun 只记录回收计划, 不修改 memory.high.
+        } else if (settings.foregroundGuard) {
             ForegroundGuard.apply(settings.foregroundHighRatio);
         } else {
             ForegroundGuard.restore();
@@ -178,10 +181,11 @@ public class MemoryService {
             lastCycleElapsed = now;
         }
 
-        if (settings.foregroundColdCompact && settings.enableCompact)
+        if (settings.foregroundColdCompact && settings.enableCompact && !settings.dryRun)
             compactForegroundIfNeeded(settings, forced ? LEVEL_MODERATE : level);
 
-        if (settings.reapFrozenChildren && settings.reapOnlyUnderPressure && level != LEVEL_NORMAL)
+        if (settings.reapFrozenChildren && settings.reapOnlyUnderPressure && level != LEVEL_NORMAL
+                && !settings.dryRun)
             ProcessReaper.reap(settings);
 
         reclaimCycle(settings, forced ? LEVEL_MODERATE : level, forced);
@@ -280,12 +284,14 @@ public class MemoryService {
             }
 
             int acted = 0;
+            int attempted = 0;
             int roundCompacted = 0;
             long roundReclaimed = 0L;
 
             for (Candidate candidate : candidates) {
-                if (acted >= settings.maxAppsPerRound)
+                if (attempted >= settings.maxAppsPerRound)
                     break;
+                attempted++;
 
                 String name = candidate.appRecord.getPackageNameWithUser();
                 long target = Math.min((long) (candidate.bytes * settings.reclaimRatio), settings.maxBytesPerApp);

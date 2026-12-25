@@ -14,6 +14,7 @@ import nep.timeline.cirno.services.ActivityManagerService;
 import nep.timeline.cirno.services.AppService;
 import nep.timeline.cirno.services.FreezerService;
 import nep.timeline.cirno.threads.FreezerHandler;
+import nep.timeline.cirno.threads.Handlers;
 import nep.timeline.cirno.utils.InputMethodData;
 
 /**
@@ -67,8 +68,8 @@ public class InputMethodManagerService extends MethodHook {
                     AppRecord oldApp;
                     boolean switched;
 
-                    // cgroup 读写 (thaw / 重新冻结) 必须放在 InputMethodData 锁外:
-                    // 锁内做 I/O 会把 setInputMethodLocked 的调用线程和 Freezer 线程串起来.
+                    // setInputMethodLocked 在 ImfLock 内。切换前用无锁快速路径解除旧 IME 的冻结，
+                    // 不触碰 FreezerService.LOCK，也不执行同步服务调用。
                     synchronized (InputMethodData.class) {
                         ensureMethodMap(callback.getThisObject(), settings);
                         Map<String, InputMethodInfo> map = InputMethodData.inputMethods;
@@ -97,9 +98,10 @@ public class InputMethodManagerService extends MethodHook {
                         return;
 
                     Log.i("切换输入法: " + id);
-                    FreezerService.thaw(newApp);
+                    FreezerService.temporaryUnfreezeFast(newApp, "切换输入法", OLD_IME_FREEZE_DELAY_MS);
                     if (oldApp != null && !InputMethodData.isCurrentInputMethod(oldApp))
-                        FreezerHandler.sendFreezeMessageIgnoreMessages(oldApp, OLD_IME_FREEZE_DELAY_MS);
+                        Handlers.runtime.post(() -> FreezerHandler.sendFreezeMessageIgnoreMessages(
+                                oldApp, OLD_IME_FREEZE_DELAY_MS));
                 } catch (Throwable throwable) {
                     Log.e("InputMethodManagerService 处理失败", throwable);
                 }
