@@ -31,7 +31,6 @@ import nep.timeline.cirno.hooks.android.intent.PendingIntentHook;
 import nep.timeline.cirno.hooks.android.location.ListenerRegisterHook;
 import nep.timeline.cirno.hooks.android.location.ListenerUnregisterHook;
 import nep.timeline.cirno.hooks.android.network.NetworkManagerHook;
-import nep.timeline.cirno.hooks.android.notification.NotificationEnqueueDiagHook;
 import nep.timeline.cirno.hooks.android.optimizer.CacheEnableFreezerHook;
 import nep.timeline.cirno.hooks.android.optimizer.CacheUseFreezerHook;
 import nep.timeline.cirno.hooks.android.process.ProcessAddHook;
@@ -130,9 +129,6 @@ public class AndroidHooks {
         new WindowRemoveHook(classLoader);
         // Intent
         new PendingIntentHook(classLoader);
-        // 通知横幅丢失诊断: 只记录相关通知的入队状态 (NotifDiag 日志行),
-        // 不修改通知、不拦截入队; 定位后整体移除.
-        new NotificationEnqueueDiagHook(classLoader);
         // ReKernel-X (Generic Netlink rekernel_x2), 新的主通道.
         RekernelXService.start();
         // 旧 ReKernel 文本协议作为回退: 等 ReKernel-X 连接结果出来, 失败才启旧通道.
