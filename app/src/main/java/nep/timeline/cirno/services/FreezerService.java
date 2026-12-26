@@ -828,11 +828,6 @@ public class FreezerService {
         // 应用没记录 / 被保护时也要记窗口: 进程还没创建时 ProcessAddHook 会看窗口.
         if (held || appRecord == null)
             holdFreezeForPackage(packageName, userId, interval);
-        // 通知横幅诊断: 进程还没创建、拿不到 AppRecord 时也记一次唤醒,
-        // 否则这类推送拉起后发的通知在诊断里对不上唤醒时间. wasFrozen 未知记 false.
-        if (appRecord == null)
-            NotificationWakeRegistry.record(packageName, userId, reason, interval,
-                    false, SystemClock.elapsedRealtime());
     }
 
     /** 记录「包名 + 用户」的推送免冻结窗口 (精确到用户: 分身 / 工作资料的窗口不影响主应用). */
@@ -935,21 +930,6 @@ public class FreezerService {
     }
 
     /**
-     * 通知横幅诊断用: 把一次临时解冻唤醒记进 {@link NotificationWakeRegistry}.
-     * 只写登记表, 不打日志、不做 I/O、不影响任何解冻判定; 定位横幅问题后可整体移除.
-     */
-    private static void recordWakeForDiag(AppRecord appRecord, String reason, long interval) {
-        try {
-            boolean wasFrozen = appRecord.isFrozen() || appRecord.isReportedFrozen()
-                    || hasFrozenOrPendingThawProcess(appRecord);
-            NotificationWakeRegistry.record(appRecord.getPackageName(), appRecord.getUserId(),
-                    reason, interval, wasFrozen, SystemClock.elapsedRealtime());
-        } catch (Throwable ignored) {
-            // 诊断登记失败绝不能影响解冻本身.
-        }
-    }
-
-    /**
      * 应用被外部事件 (Binder / 广播 / 媒体按键等) 唤醒时的临时解冻.
      *
      * <p>关键点: **解冻这一步永远要做**, 只有「解冻后再重新安排冻结」受应用选项控制.
@@ -959,9 +939,6 @@ public class FreezerService {
     public static void temporaryUnfreezeIfNeed(AppRecord appRecord, String reason, long interval) {
         if (appRecord == null || appRecord.isProtected())
             return;
-
-        // 通知横幅诊断: 记录最近唤醒 (只写登记表, 不影响解冻判定).
-        recordWakeForDiag(appRecord, reason, interval);
 
         // v1.2.3: 白名单绝对不冻, 唤醒时只需要解冻历史残留, 不再重新安排冻结.
         if (appRecord.isWhiteListed()) {
@@ -1004,9 +981,6 @@ public class FreezerService {
     public static void temporaryUnfreezeFast(AppRecord appRecord, String reason, long interval) {
         if (appRecord == null || appRecord.isProtected())
             return;
-
-        // 通知横幅诊断: 记录最近唤醒. 登记表清理限频, 系统锁内只做一次 map 写入.
-        recordWakeForDiag(appRecord, reason, interval);
 
         // 先取消排队中的冻结消息, 否则刚解冻又会按原计划冻回去.
         FreezerHandler.removeAppMessage(appRecord);
