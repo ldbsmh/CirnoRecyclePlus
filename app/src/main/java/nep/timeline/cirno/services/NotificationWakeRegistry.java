@@ -40,8 +40,21 @@ public final class NotificationWakeRegistry {
         }
     }
 
+    /**
+     * 一个应用的唤醒记录: 最近一次解冻请求 + 最近一次「冻结状态下被唤醒」.
+     *
+     * <p>v1 真机日志暴露的问题: 网络包把冻结中的微信唤醒后, 6 秒后一次
+     * ContentProvider 查询的解冻请求 (当时已非冻结) 覆盖了登记, 通知日志里
+     * 只剩查询来源, 丢了真正的冻结唤醒来源. 所以两组分开存: last 每次更新,
+     * frozen 只被 wasFrozen 的记录更新, 非冻结解冻请求不覆盖它.
+     */
+    private static final class Entry {
+        WakeInfo last;
+        WakeInfo frozen;
+    }
+
     /** key = 包名#userId (与 AppConfigs.key 同格式, 精确到用户, 分身不串). */
-    private static final Map<String, WakeInfo> WAKES = new LinkedHashMap<>();
+    private static final Map<String, Entry> WAKES = new LinkedHashMap<>();
 
     /**
      * 上次全表清理时刻. record() 会被 temporaryUnfreezeFast 调用, 那条路径跑在
@@ -58,7 +71,7 @@ public final class NotificationWakeRegistry {
     }
 
     /**
-     * 记录一次临时解冻唤醒. 同一应用只保留最近一次.
+     * 记录一次临时解冻唤醒. last 每次更新; frozen 只被 wasFrozen 的记录更新.
      *
      * <p>调用方是解冻热路径, 这里只做一次 map 写入和过期清理, 不打日志、不做 I/O.
      */
@@ -71,10 +84,16 @@ public final class NotificationWakeRegistry {
                 cleanupExpiredLocked(nowMs);
                 lastCleanupMs = nowMs;
             }
+            String k = key(packageName, userId);
+            Entry entry = WAKES.remove(k);
+            if (entry == null)
+                entry = new Entry();
+            WakeInfo info = new WakeInfo(nowMs, reason == null ? "" : reason, windowMs, wasFrozen);
+            entry.last = info;
+            if (wasFrozen)
+                entry.frozen = info;
             // remove+put 让条目移到队尾, 淘汰时先淘汰最久没更新的.
-            WAKES.remove(key(packageName, userId));
-            WAKES.put(key(packageName, userId),
-                    new WakeInfo(nowMs, reason == null ? "" : reason, windowMs, wasFrozen));
+            WAKES.put(k, entry);
             while (WAKES.size() > MAX_ENTRIES) {
                 Iterator<String> it = WAKES.keySet().iterator();
                 if (!it.hasNext())
@@ -89,14 +108,38 @@ public final class NotificationWakeRegistry {
      * 查询某应用最近一次唤醒; 没有记录或已超过 {@link #RETENTION_MS} 返回 null.
      */
     public static WakeInfo recent(String packageName, int userId, long nowMs) {
+        return recentInternal(packageName, userId, nowMs, false);
+    }
+
+    /**
+     * 查询某应用最近一次「冻结状态下被唤醒」; 没有或已过期返回 null.
+     * 这是通知横幅诊断真正关心的来源 (如 ReKernel-X 网络包唤醒),
+     * 不会被后续非冻结状态的解冻请求覆盖.
+     */
+    public static WakeInfo recentFrozen(String packageName, int userId, long nowMs) {
+        return recentInternal(packageName, userId, nowMs, true);
+    }
+
+    private static WakeInfo recentInternal(String packageName, int userId, long nowMs,
+                                           boolean frozenOnly) {
         if (packageName == null || packageName.isEmpty() || nowMs < 0L)
             return null;
         synchronized (WAKES) {
-            WakeInfo info = WAKES.get(key(packageName, userId));
+            String k = key(packageName, userId);
+            Entry entry = WAKES.get(k);
+            if (entry == null)
+                return null;
+            WakeInfo info = frozenOnly ? entry.frozen : entry.last;
             if (info == null)
                 return null;
             if (nowMs - info.atMs > RETENTION_MS) {
-                WAKES.remove(key(packageName, userId));
+                // 只清过期的那一组; 另一组还在保留期内时条目保留.
+                if (frozenOnly)
+                    entry.frozen = null;
+                else
+                    entry.last = null;
+                if (entry.last == null && entry.frozen == null)
+                    WAKES.remove(k);
                 return null;
             }
             return info;
@@ -104,10 +147,14 @@ public final class NotificationWakeRegistry {
     }
 
     private static void cleanupExpiredLocked(long nowMs) {
-        Iterator<Map.Entry<String, WakeInfo>> it = WAKES.entrySet().iterator();
+        Iterator<Map.Entry<String, Entry>> it = WAKES.entrySet().iterator();
         while (it.hasNext()) {
-            Map.Entry<String, WakeInfo> entry = it.next();
-            if (nowMs - entry.getValue().atMs > RETENTION_MS)
+            Entry entry = it.next().getValue();
+            if (entry.last != null && nowMs - entry.last.atMs > RETENTION_MS)
+                entry.last = null;
+            if (entry.frozen != null && nowMs - entry.frozen.atMs > RETENTION_MS)
+                entry.frozen = null;
+            if (entry.last == null && entry.frozen == null)
                 it.remove();
         }
     }

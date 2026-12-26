@@ -217,4 +217,44 @@ public class NotificationDiagPolicyTest {
         // 不同用户分开算.
         assertEquals(0, registry.markAndCountPrior("pkg#10", 200_000L));
     }
+
+    // ------------------------------------------------------------ 目标 uid 选择
+
+    @Test
+    public void chooseTargetUidSelfPostUsesCallingUid() {
+        // 微信自发: opPkg == pkg, callingUid 即目标 uid (查渠道传这个, 不是 userId).
+        assertEquals(10338, NotificationDiagPolicy.chooseTargetUid(
+                "com.tencent.mm", "com.tencent.mm", 10338, 10338));
+        // 旧签名无 opPkg: 同样按自发处理.
+        assertEquals(10338, NotificationDiagPolicy.chooseTargetUid(
+                "com.tencent.mm", null, 10338, -1));
+    }
+
+    @Test
+    public void chooseTargetUidProxyPostUsesAppRecordUid() {
+        // 推送代发: callingUid 是推送服务的, 必须用 AppRecord 的应用 uid.
+        assertEquals(10338, NotificationDiagPolicy.chooseTargetUid(
+                "com.tencent.mm", "com.xiaomi.xmsf", 10200, 10338));
+    }
+
+    @Test
+    public void chooseTargetUidUnknownWhenNothingAvailable() {
+        assertEquals(-1, NotificationDiagPolicy.chooseTargetUid(
+                "com.tencent.mm", "com.xiaomi.xmsf", 10200, -1));
+        assertEquals(-1, NotificationDiagPolicy.chooseTargetUid(
+                "com.tencent.mm", "com.tencent.mm", -1, -1));
+        // 自发但 callingUid 拿不到时退回 AppRecord uid.
+        assertEquals(10338, NotificationDiagPolicy.chooseTargetUid(
+                "com.tencent.mm", "com.tencent.mm", -1, 10338));
+    }
+
+    @Test
+    public void wechatLogFieldsHitChannelImportanceGate() {
+        // v1 真机微信首条: silent=false/onlyAlertOnce=false/无分组/whenAge=0/
+        // prior60s=0, 唯一未知是渠道重要性; 修好后若 importance<4 应命中该门.
+        assertEquals("channel-importance-low", NotificationDiagPolicy.guessGates(
+                true, false, false, false, false, false, false, 3, 0L, 0));
+        assertEquals("none-obvious", NotificationDiagPolicy.guessGates(
+                true, false, false, false, false, false, false, 4, 0L, 0));
+    }
 }
