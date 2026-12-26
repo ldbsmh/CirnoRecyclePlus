@@ -1,0 +1,405 @@
+package nep.timeline.cirno.hooks.android.notification;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.os.Binder;
+import android.os.SystemClock;
+
+import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.List;
+
+import nep.timeline.cirno.configs.checkers.AppConfigs;
+import nep.timeline.cirno.entity.AppRecord;
+import nep.timeline.cirno.log.Log;
+import nep.timeline.cirno.log.XposedLog;
+import nep.timeline.cirno.reflect.CakeHooker;
+import nep.timeline.cirno.reflect.CakeReflection;
+import nep.timeline.cirno.services.AppService;
+import nep.timeline.cirno.services.FreezerService;
+import nep.timeline.cirno.services.NotificationWakeRegistry;
+
+/**
+ * 通知横幅丢失诊断 hook: 只记录, 绝不修改通知对象、绝不拦截或延迟入队.
+ *
+ * <p>背景: 冻结应用经推送 / ReKernel-X 唤醒后几分钟才收到通知, 且丢失横幅只剩状态栏图标.
+ * 横幅是在通知发布那一刻被判掉的 (渠道重要性 / silent 标记 / 只提醒一次的更新 / 分组静默 /
+ * cooldown 等), 本 hook 在入队入口把每条相关通知的全部判定字段打成一行 {@code NotifDiag}
+ * 日志, 一次真机复现即可锁定是哪道门. 定位后本 hook 应整体移除.
+ *
+ * <p>Hook 点: 优先 {@code NotificationManagerService$BinderService.enqueueNotificationWithTag}
+ * (应用自发与推送代发都走 INotificationManager, 且 before 回调里 Binder callingUid/Pid
+ * 还有效, 能区分代发); 类名/签名各版本可能不同, 按方法名扫描全部匹配重载、参数按类型解析.
+ * 找不到时退而 hook {@code NotificationManagerService.enqueueNotificationInternal} 全部重载
+ * (系统内部直发也覆盖, 但 callingUid/Pid 只能从参数里取). 安装失败只打日志, 不影响启动.
+ *
+ * <p>只记录参与自动冻结、且最近 15 分钟被唤醒过或当前仍冻结的应用, 避免刷屏.
+ * 回调里所有异常吞掉只打日志; 渠道重要性反射拿不到就写 unknown.
+ */
+public class NotificationEnqueueDiagHook {
+    private static final String NMS_CLASS = "com.android.server.notification.NotificationManagerService";
+    private static final String BINDER_SERVICE_CLASS = NMS_CLASS + "$BinderService";
+
+    private final NotificationDiagPolicy.SeenRegistry seenRegistry =
+            new NotificationDiagPolicy.SeenRegistry();
+    private final NotificationDiagPolicy.BurstRegistry burstRegistry =
+            new NotificationDiagPolicy.BurstRegistry();
+
+    public NotificationEnqueueDiagHook(ClassLoader classLoader) {
+        try {
+            int hooked = hookBinderService(classLoader);
+            String entry = "BinderService.enqueueNotificationWithTag";
+            if (hooked == 0) {
+                hooked = hookEnqueueInternal(classLoader);
+                entry = "NotificationManagerService.enqueueNotificationInternal";
+            }
+            if (hooked == 0)
+                Log.w("NotifDiag 诊断 Hook 安装失败: 未找到通知入队入口 (BinderService/enqueueNotificationInternal 均无匹配方法)");
+            else
+                Log.i("NotifDiag 诊断 Hook 安装成功: 入口=" + entry + " 方法数=" + hooked);
+        } catch (Throwable throwable) {
+            XposedLog.e("安装 NotifDiag 诊断 Hook 失败, 异常:", throwable);
+            Log.e("安装 NotifDiag 诊断 Hook 失败", throwable);
+        }
+    }
+
+    /**
+     * 主入口: BinderService 的 enqueueNotificationWithTag 全部重载.
+     * BinderService 类名对不上时, 扫描 NMS 的全部内部类找同名方法.
+     *
+     * @return 成功 hook 的方法数
+     */
+    private int hookBinderService(ClassLoader classLoader) {
+        List<Class<?>> candidates = new ArrayList<>();
+        Class<?> binderService = CakeReflection.findClassIfExists(BINDER_SERVICE_CLASS, classLoader);
+        if (binderService != null)
+            candidates.add(binderService);
+        Class<?> nms = CakeReflection.findClassIfExists(NMS_CLASS, classLoader);
+        if (nms != null) {
+            for (Class<?> inner : nms.getDeclaredClasses()) {
+                if (inner != binderService)
+                    candidates.add(inner);
+            }
+        }
+
+        int hooked = 0;
+        for (Class<?> candidate : candidates) {
+            for (Method method : candidate.getDeclaredMethods()) {
+                String name = method.getName();
+                if (!name.equals("enqueueNotificationWithTag")
+                        && !name.equals("enqueueNotificationWithTagAsUser"))
+                    continue;
+                if (hookMethod(method))
+                    hooked++;
+            }
+            // 在某个内部类上找到入口就够了, 不要重复 hook 其它内部类的同名方法.
+            if (hooked > 0)
+                break;
+        }
+        return hooked;
+    }
+
+    /** 兜底入口: NMS.enqueueNotificationInternal 全部重载. */
+    private int hookEnqueueInternal(ClassLoader classLoader) {
+        Class<?> nms = CakeReflection.findClassIfExists(NMS_CLASS, classLoader);
+        if (nms == null)
+            return 0;
+        int hooked = 0;
+        for (Method method : nms.getDeclaredMethods()) {
+            if (!method.getName().equals("enqueueNotificationInternal"))
+                continue;
+            if (hookMethod(method))
+                hooked++;
+        }
+        return hooked;
+    }
+
+    private boolean hookMethod(Method method) {
+        Class<?>[] paramTypes = method.getParameterTypes();
+        String[] typeNames = new String[paramTypes.length];
+        for (int i = 0; i < paramTypes.length; i++)
+            typeNames[i] = paramTypes[i].getName();
+        NotificationDiagPolicy.ArgShape shape = NotificationDiagPolicy.parseArgShape(typeNames);
+        if (shape == null || shape.pkgIdx < 0)
+            return false;
+        try {
+            CakeHooker.hookBefore(method, callback -> handle(callback, shape));
+            return true;
+        } catch (Throwable throwable) {
+            Log.w("NotifDiag hook 方法失败: " + method.getDeclaringClass().getName()
+                    + "#" + method.getName(), throwable);
+            return false;
+        }
+    }
+
+    private void handle(CakeHooker.BeforeHookCallback callback,
+                        NotificationDiagPolicy.ArgShape shape) {
+        try {
+            Object[] args = callback.getArgs();
+            String pkg = stringArg(args, shape.pkgIdx);
+            if (pkg == null || pkg.isEmpty())
+                return;
+            Object notificationObj = shape.notificationIdx < args.length
+                    ? args[shape.notificationIdx] : null;
+            if (!(notificationObj instanceof Notification))
+                return;
+            Notification notification = (Notification) notificationObj;
+            int userId = intArg(args, shape.userIdx, 0);
+            int id = intArg(args, shape.idIdx, 0);
+            String tag = stringArg(args, shape.tagIdx);
+            String opPkg = stringArg(args, shape.opPkgIdx);
+
+            // 只关心参与自动冻结的应用; 其余通知连登记都不做, 保持热路径轻量.
+            if (!AppConfigs.isFreezeEnabled(pkg, userId))
+                return;
+
+            long nowMs = SystemClock.elapsedRealtime();
+            // seen/burst 对全部参与冻结的应用登记 (不只相关通知), 这样「更新」近似和
+            // 突发计数不依赖唤醒时机; 登记表有界, 只是 map 操作.
+            long seenAgeMs = seenRegistry.markSeen(
+                    pkg + "#" + userId + "|" + tag + "|" + id, nowMs);
+            int prior60s = burstRegistry.markAndCountPrior(pkg + "#" + userId, nowMs);
+
+            NotificationWakeRegistry.WakeInfo wake =
+                    NotificationWakeRegistry.recent(pkg, userId, nowMs);
+            AppRecord appRecord = AppService.get(pkg, userId);
+            boolean currentlyFrozen = appRecord != null
+                    && (appRecord.isFrozen() || appRecord.isReportedFrozen()
+                    || FreezerService.hasFrozenOrPendingThawProcess(appRecord));
+            if (!NotificationDiagPolicy.isRelevant(true, wake != null, currentlyFrozen))
+                return;
+
+            logDiag(callback.getThisObject(), pkg, userId, opPkg, tag, id, notification,
+                    shape, args, wake, currentlyFrozen, seenAgeMs, prior60s, nowMs);
+        } catch (Throwable ignored) {
+            // Hook 回调里的异常绝对不能抛回 system_server, 也不能影响通知入队.
+        }
+    }
+
+    private void logDiag(Object thisObject, String pkg, int userId, String opPkg,
+                         String tag, int id, Notification notification,
+                         NotificationDiagPolicy.ArgShape shape, Object[] args,
+                         NotificationWakeRegistry.WakeInfo wake, boolean currentlyFrozen,
+                         long seenAgeMs, int prior60s, long nowMs) {
+        // callingUid/Pid: enqueueNotificationInternal 从参数取; Binder 入口在 before
+        // 回调里 Binder 身份还有效 (区分应用自发还是推送服务代发).
+        int callingUid = intArg(args, shape.callingUidIdx, -1);
+        int callingPid = intArg(args, shape.callingPidIdx, -1);
+        if (callingUid < 0) {
+            try {
+                callingUid = Binder.getCallingUid();
+                callingPid = Binder.getCallingPid();
+            } catch (Throwable ignored) {
+                callingUid = -1;
+                callingPid = -1;
+            }
+        }
+
+        int flags = notification.flags;
+        boolean onlyAlertOnce = (flags & Notification.FLAG_ONLY_ALERT_ONCE) != 0;
+        boolean groupSummary = (flags & Notification.FLAG_GROUP_SUMMARY) != 0;
+        boolean autoCancel = (flags & Notification.FLAG_AUTO_CANCEL) != 0;
+        boolean ongoing = (flags & Notification.FLAG_ONGOING_EVENT) != 0;
+        boolean foregroundService = (flags & Notification.FLAG_FOREGROUND_SERVICE) != 0;
+
+        String channelId = safeChannelId(notification);
+        int channelImportance = channelImportance(thisObject, pkg, userId, channelId);
+
+        Boolean silent = reflectSilent(notification);
+        String group = safeGroup(notification);
+        int groupAlertBehavior = safeGroupAlertBehavior(notification);
+        Boolean suppressGrouping = reflectSuppressGrouping(notification);
+        boolean suppress = suppressGrouping != null ? suppressGrouping
+                : NotificationDiagPolicy.suppressAlertingDueToGrouping(
+                        group, groupAlertBehavior, groupSummary);
+
+        long whenAgeSec = notification.when > 0L
+                ? (System.currentTimeMillis() - notification.when) / 1000L : -1L;
+        long wakeAgeSec = wake == null ? -1L : (nowMs - wake.atMs) / 1000L;
+        long seenAgeSec = seenAgeMs < 0L ? -1L : seenAgeMs / 1000L;
+
+        String gate = NotificationDiagPolicy.guessGates(
+                silent != null, silent != null && silent,
+                onlyAlertOnce, seenAgeMs >= 0L,
+                groupSummary, suppress, foregroundService,
+                channelImportance, whenAgeSec, prior60s);
+
+        Log.i("NotifDiag pkg=" + pkg
+                + " user=" + userId
+                + " callingUid=" + callingUid
+                + " callingPid=" + callingPid
+                + " opPkg=" + sanitize(opPkg)
+                + " tag=" + sanitize(tag)
+                + " id=" + id
+                + " channel=" + sanitize(channelId)
+                + " channelImportance=" + (channelImportance
+                        == NotificationDiagPolicy.IMPORTANCE_UNKNOWN
+                        ? "unknown" : String.valueOf(channelImportance))
+                + " flags=0x" + Integer.toHexString(flags)
+                + " onlyAlertOnce=" + onlyAlertOnce
+                + " groupSummary=" + groupSummary
+                + " autoCancel=" + autoCancel
+                + " ongoing=" + ongoing
+                + " fgService=" + foregroundService
+                + " silent=" + (silent == null ? "unknown" : silent)
+                + " group=" + sanitize(group)
+                + " groupAlertBehavior=" + groupAlertBehavior
+                + " suppressGrouping=" + suppress
+                + " category=" + sanitize(notification.category)
+                + " priority=" + notification.priority
+                + " whenAgeSec=" + whenAgeSec
+                + " wakeAgeSec=" + wakeAgeSec
+                + " wakeReason=" + (wake == null ? "-" : sanitize(wake.reason))
+                + " wakeWindowMs=" + (wake == null ? -1L : wake.windowMs)
+                + " wakeWasFrozen=" + (wake != null && wake.wasFrozen)
+                + " currentlyFrozen=" + currentlyFrozen
+                + " seenBefore=" + (seenAgeMs >= 0L)
+                + " seenAgeSec=" + seenAgeSec
+                + " prior60s=" + prior60s
+                + " gate=" + gate);
+    }
+
+    // ---------------------------------------------------------------- 字段读取
+
+    private static String stringArg(Object[] args, int idx) {
+        if (idx < 0 || idx >= args.length)
+            return null;
+        Object value = args[idx];
+        return value instanceof String ? (String) value : null;
+    }
+
+    private static int intArg(Object[] args, int idx, int fallback) {
+        if (idx < 0 || idx >= args.length)
+            return fallback;
+        Object value = args[idx];
+        return value instanceof Number ? ((Number) value).intValue() : fallback;
+    }
+
+    private static String sanitize(String value) {
+        if (value == null || value.isEmpty())
+            return "-";
+        return value.replaceAll("\\s+", "_");
+    }
+
+    private static String safeChannelId(Notification notification) {
+        try {
+            return notification.getChannelId();
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static String safeGroup(Notification notification) {
+        try {
+            return notification.getGroup();
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static int safeGroupAlertBehavior(Notification notification) {
+        try {
+            return notification.getGroupAlertBehavior();
+        } catch (Throwable ignored) {
+            return -1;
+        }
+    }
+
+    /** isSilent() 是 @hide; 反射不到再试 mSilent/silent 字段, 都没有返回 null. */
+    private static Boolean reflectSilent(Notification notification) {
+        try {
+            Method method = notification.getClass().getMethod("isSilent");
+            Object result = method.invoke(notification);
+            if (result instanceof Boolean)
+                return (Boolean) result;
+        } catch (Throwable ignored) {
+        }
+        for (String field : new String[]{"mSilent", "silent"}) {
+            try {
+                return CakeReflection.getBooleanField(notification, field);
+            } catch (Throwable ignored) {
+            }
+        }
+        return null;
+    }
+
+    /** suppressAlertingDueToGrouping() 是 @hide; 反射不到返回 null, 调用方等价计算. */
+    private static Boolean reflectSuppressGrouping(Notification notification) {
+        try {
+            Method method = notification.getClass().getMethod("suppressAlertingDueToGrouping");
+            Object result = method.invoke(notification);
+            if (result instanceof Boolean)
+                return (Boolean) result;
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    /**
+     * 尽力拿渠道重要性, 拿不到返回 unknown 哨兵, 绝不抛异常.
+     *
+     * <p>优先走 NMS 内部 PreferencesHelper (BinderService.this$0.mPreferencesHelper):
+     * Binder 入口的 getNotificationChannel 有 callingUid 权限检查, 推送代发时
+     * calling 包名 != 目标包名, 大概率被拒; 内部 helper 没有这层检查.
+     * 死锁评估: 本方法在入队 before 回调里执行, 当前线程还没拿 NMS 的锁,
+     * helper 内部至多短暂拿 mNotificationLock, 与原入队调用的锁顺序一致, 无反转.
+     * 只对相关通知调用, 频率低.
+     */
+    private static int channelImportance(Object thisObject, String pkg, int userId,
+                                         String channelId) {
+        if (thisObject == null || channelId == null)
+            return NotificationDiagPolicy.IMPORTANCE_UNKNOWN;
+        // 路径 1: this$0 (NMS) -> mPreferencesHelper.getNotificationChannel(...)
+        try {
+            Object outer = CakeReflection.getObjectField(thisObject, "this$0");
+            if (outer != null) {
+                Object helper = CakeReflection.getObjectField(outer, "mPreferencesHelper");
+                int importance = invokeGetChannelImportance(helper, pkg, userId, channelId);
+                if (importance != NotificationDiagPolicy.IMPORTANCE_UNKNOWN)
+                    return importance;
+            }
+        } catch (Throwable ignored) {
+        }
+        // 路径 2: thisObject 自身若是 NMS (enqueueNotificationInternal 兜底入口),
+        // 直接找它的 mPreferencesHelper.
+        try {
+            Object helper = CakeReflection.getObjectField(thisObject, "mPreferencesHelper");
+            int importance = invokeGetChannelImportance(helper, pkg, userId, channelId);
+            if (importance != NotificationDiagPolicy.IMPORTANCE_UNKNOWN)
+                return importance;
+        } catch (Throwable ignored) {
+        }
+        // 路径 3: Binder 入口自带的 getNotificationChannel (可能被权限检查拒绝).
+        return invokeGetChannelImportance(thisObject, pkg, userId, channelId);
+    }
+
+    private static int invokeGetChannelImportance(Object target, String pkg, int userId,
+                                                  String channelId) {
+        if (target == null)
+            return NotificationDiagPolicy.IMPORTANCE_UNKNOWN;
+        for (Method method : target.getClass().getDeclaredMethods()) {
+            if (!method.getName().equals("getNotificationChannel"))
+                continue;
+            Class<?>[] params = method.getParameterTypes();
+            Object[] invokeArgs = null;
+            if (params.length == 4 && params[0] == String.class && params[1] == int.class
+                    && params[2] == String.class && params[3] == boolean.class)
+                invokeArgs = new Object[]{pkg, userId, channelId, false};
+            else if (params.length == 3 && params[0] == String.class && params[1] == int.class
+                    && params[2] == String.class)
+                invokeArgs = new Object[]{pkg, userId, channelId};
+            if (invokeArgs == null)
+                continue;
+            try {
+                method.setAccessible(true);
+                Object channel = method.invoke(target, invokeArgs);
+                if (channel instanceof NotificationChannel)
+                    return ((NotificationChannel) channel).getImportance();
+                return NotificationDiagPolicy.IMPORTANCE_UNKNOWN;
+            } catch (Throwable ignored) {
+                return NotificationDiagPolicy.IMPORTANCE_UNKNOWN;
+            }
+        }
+        return NotificationDiagPolicy.IMPORTANCE_UNKNOWN;
+    }
+}
