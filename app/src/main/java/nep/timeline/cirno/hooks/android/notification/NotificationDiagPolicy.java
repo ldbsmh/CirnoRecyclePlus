@@ -109,6 +109,35 @@ final class NotificationDiagPolicy {
         return shape;
     }
 
+    // ---------------------------------------------------------------- 目标 uid
+
+    /** 渠道查询结果: 查到渠道. */
+    static final String CHANNEL_LOOKUP_OK = "ok";
+    /** 渠道查询结果: 反射调用成功但返回 null (渠道不存在或 uid 对不上). */
+    static final String CHANNEL_LOOKUP_NULL = "null";
+    /** 渠道查询结果: 反射失败/被权限拒绝/没有可用入口. */
+    static final String CHANNEL_LOOKUP_FAILED = "failed";
+    /** 渠道查询结果: 没查 (无 channelId 或目标 uid 未知). */
+    static final String CHANNEL_LOOKUP_SKIPPED = "skipped";
+
+    /**
+     * 选查渠道用的目标应用 uid.
+     *
+     * <p>v1 bug: PreferencesHelper.getNotificationChannel(pkg, uid, channelId, ...)
+     * 第二参是 uid 不是 userId, 传 userId 查到的是 uid=0 的渠道 (必然 null).
+     * 目标 uid 来源: 应用自发 (opPkg 与 pkg 相同, 或旧签名无 opPkg) 时
+     * callingUid 就是目标 uid; 推送代发时 callingUid 是推送服务的,
+     * 改用 AppRecord 里的应用 uid; 都拿不到返回 -1.
+     */
+    static int chooseTargetUid(String pkg, String opPkg, int callingUid, int appRecordUid) {
+        boolean selfPost = opPkg == null || opPkg.isEmpty() || opPkg.equals(pkg);
+        if (selfPost && callingUid > 0)
+            return callingUid;
+        if (appRecordUid > 0)
+            return appRecordUid;
+        return -1;
+    }
+
     // ---------------------------------------------------------------- 相关性
 
     /**

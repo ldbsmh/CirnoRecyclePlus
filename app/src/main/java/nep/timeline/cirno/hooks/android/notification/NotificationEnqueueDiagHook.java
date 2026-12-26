@@ -1,8 +1,11 @@
 package nep.timeline.cirno.hooks.android.notification;
 
+import android.app.KeyguardManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
+import android.content.Context;
 import android.os.Binder;
+import android.os.PowerManager;
 import android.os.SystemClock;
 
 import java.lang.reflect.Method;
@@ -15,6 +18,7 @@ import nep.timeline.cirno.log.Log;
 import nep.timeline.cirno.log.XposedLog;
 import nep.timeline.cirno.reflect.CakeHooker;
 import nep.timeline.cirno.reflect.CakeReflection;
+import nep.timeline.cirno.services.ActivityManagerService;
 import nep.timeline.cirno.services.AppService;
 import nep.timeline.cirno.services.FreezerService;
 import nep.timeline.cirno.services.NotificationWakeRegistry;
@@ -162,15 +166,20 @@ public class NotificationEnqueueDiagHook {
 
             NotificationWakeRegistry.WakeInfo wake =
                     NotificationWakeRegistry.recent(pkg, userId, nowMs);
+            NotificationWakeRegistry.WakeInfo frozenWake =
+                    NotificationWakeRegistry.recentFrozen(pkg, userId, nowMs);
             AppRecord appRecord = AppService.get(pkg, userId);
             boolean currentlyFrozen = appRecord != null
                     && (appRecord.isFrozen() || appRecord.isReportedFrozen()
                     || FreezerService.hasFrozenOrPendingThawProcess(appRecord));
-            if (!NotificationDiagPolicy.isRelevant(true, wake != null, currentlyFrozen))
+            if (!NotificationDiagPolicy.isRelevant(true,
+                    wake != null || frozenWake != null, currentlyFrozen))
                 return;
 
             logDiag(callback.getThisObject(), pkg, userId, opPkg, tag, id, notification,
-                    shape, args, wake, currentlyFrozen, seenAgeMs, prior60s, nowMs);
+                    shape, args, wake, frozenWake,
+                    appRecord == null ? -1 : appRecord.getUid(),
+                    currentlyFrozen, seenAgeMs, prior60s, nowMs);
         } catch (Throwable ignored) {
             // Hook 回调里的异常绝对不能抛回 system_server, 也不能影响通知入队.
         }
@@ -179,7 +188,9 @@ public class NotificationEnqueueDiagHook {
     private void logDiag(Object thisObject, String pkg, int userId, String opPkg,
                          String tag, int id, Notification notification,
                          NotificationDiagPolicy.ArgShape shape, Object[] args,
-                         NotificationWakeRegistry.WakeInfo wake, boolean currentlyFrozen,
+                         NotificationWakeRegistry.WakeInfo wake,
+                         NotificationWakeRegistry.WakeInfo frozenWake, int appRecordUid,
+                         boolean currentlyFrozen,
                          long seenAgeMs, int prior60s, long nowMs) {
         // callingUid/Pid: enqueueNotificationInternal 从参数取; Binder 入口在 before
         // 回调里 Binder 身份还有效 (区分应用自发还是推送服务代发).
@@ -203,7 +214,11 @@ public class NotificationEnqueueDiagHook {
         boolean foregroundService = (flags & Notification.FLAG_FOREGROUND_SERVICE) != 0;
 
         String channelId = safeChannelId(notification);
-        int channelImportance = channelImportance(thisObject, pkg, userId, channelId);
+        int targetUid = NotificationDiagPolicy.chooseTargetUid(
+                pkg, opPkg, callingUid, appRecordUid);
+        ChannelLookup channel = channelImportance(
+                thisObject, pkg, opPkg, userId, targetUid, channelId);
+        int channelImportance = channel.importance;
 
         Boolean silent = reflectSilent(notification);
         String group = safeGroup(notification);
@@ -216,6 +231,7 @@ public class NotificationEnqueueDiagHook {
         long whenAgeSec = notification.when > 0L
                 ? (System.currentTimeMillis() - notification.when) / 1000L : -1L;
         long wakeAgeSec = wake == null ? -1L : (nowMs - wake.atMs) / 1000L;
+        long frozenWakeAgeSec = frozenWake == null ? -1L : (nowMs - frozenWake.atMs) / 1000L;
         long seenAgeSec = seenAgeMs < 0L ? -1L : seenAgeMs / 1000L;
 
         String gate = NotificationDiagPolicy.guessGates(
@@ -228,6 +244,7 @@ public class NotificationEnqueueDiagHook {
                 + " user=" + userId
                 + " callingUid=" + callingUid
                 + " callingPid=" + callingPid
+                + " targetUid=" + targetUid
                 + " opPkg=" + sanitize(opPkg)
                 + " tag=" + sanitize(tag)
                 + " id=" + id
@@ -235,6 +252,7 @@ public class NotificationEnqueueDiagHook {
                 + " channelImportance=" + (channelImportance
                         == NotificationDiagPolicy.IMPORTANCE_UNKNOWN
                         ? "unknown" : String.valueOf(channelImportance))
+                + " channelLookup=" + channel.lookup
                 + " flags=0x" + Integer.toHexString(flags)
                 + " onlyAlertOnce=" + onlyAlertOnce
                 + " groupSummary=" + groupSummary
@@ -252,10 +270,16 @@ public class NotificationEnqueueDiagHook {
                 + " wakeReason=" + (wake == null ? "-" : sanitize(wake.reason))
                 + " wakeWindowMs=" + (wake == null ? -1L : wake.windowMs)
                 + " wakeWasFrozen=" + (wake != null && wake.wasFrozen)
+                + " frozenWakeAgeSec=" + frozenWakeAgeSec
+                + " frozenWakeReason=" + (frozenWake == null ? "-" : sanitize(frozenWake.reason))
+                + " frozenWakeWindowMs=" + (frozenWake == null ? -1L : frozenWake.windowMs)
                 + " currentlyFrozen=" + currentlyFrozen
                 + " seenBefore=" + (seenAgeMs >= 0L)
                 + " seenAgeSec=" + seenAgeSec
                 + " prior60s=" + prior60s
+                + " zenMode=" + zenMode(thisObject)
+                + " screenInteractive=" + boolOrUnknown(screenInteractive())
+                + " keyguardLocked=" + boolOrUnknown(keyguardLocked())
                 + " gate=" + gate);
     }
 
@@ -335,71 +359,208 @@ public class NotificationEnqueueDiagHook {
         return null;
     }
 
+    /** 渠道查询结果: 重要性 + lookup 状态, 区分查不到渠道与反射失败. */
+    private static final class ChannelLookup {
+        final int importance;
+        final String lookup;
+
+        ChannelLookup(int importance, String lookup) {
+            this.importance = importance;
+            this.lookup = lookup;
+        }
+    }
+
     /**
      * 尽力拿渠道重要性, 拿不到返回 unknown 哨兵, 绝不抛异常.
      *
+     * <p>v1 bug: PreferencesHelper.getNotificationChannel(pkg, uid, channelId, includeDeleted)
+     * 第二参是 uid 不是 userId, v1 传了 userId, 查 uid=0 的渠道必然 null.
+     * v2 传目标应用 uid; BinderService 的签名是
+     * getNotificationChannel(callingPkg, targetPkg, userId, channelId), 单独匹配.
+     *
      * <p>优先走 NMS 内部 PreferencesHelper (BinderService.this$0.mPreferencesHelper):
-     * Binder 入口的 getNotificationChannel 有 callingUid 权限检查, 推送代发时
-     * calling 包名 != 目标包名, 大概率被拒; 内部 helper 没有这层检查.
+     * Binder 入口有 callingUid 权限检查, 推送代发时大概率被拒; 内部 helper 没有这层检查.
      * 死锁评估: 本方法在入队 before 回调里执行, 当前线程还没拿 NMS 的锁,
      * helper 内部至多短暂拿 mNotificationLock, 与原入队调用的锁顺序一致, 无反转.
-     * 只对相关通知调用, 频率低.
+     * 只对相关通知调用, 频率低. 一条路径返回 null/失败时继续试下一条,
+     * 最终 lookup 区分 ok / null (查了没这个渠道) / failed (反射或权限失败).
      */
-    private static int channelImportance(Object thisObject, String pkg, int userId,
-                                         String channelId) {
-        if (thisObject == null || channelId == null)
-            return NotificationDiagPolicy.IMPORTANCE_UNKNOWN;
-        // 路径 1: this$0 (NMS) -> mPreferencesHelper.getNotificationChannel(...)
-        try {
-            Object outer = CakeReflection.getObjectField(thisObject, "this$0");
-            if (outer != null) {
-                Object helper = CakeReflection.getObjectField(outer, "mPreferencesHelper");
-                int importance = invokeGetChannelImportance(helper, pkg, userId, channelId);
-                if (importance != NotificationDiagPolicy.IMPORTANCE_UNKNOWN)
-                    return importance;
+    private static ChannelLookup channelImportance(Object thisObject, String pkg, String opPkg,
+                                                   int userId, int targetUid, String channelId) {
+        if (thisObject == null || channelId == null || targetUid <= 0)
+            return new ChannelLookup(NotificationDiagPolicy.IMPORTANCE_UNKNOWN,
+                    NotificationDiagPolicy.CHANNEL_LOOKUP_SKIPPED);
+        ChannelLookup best = null;
+        // 路径 1: this$0 (NMS) -> mPreferencesHelper; 路径 2: thisObject 自身是 NMS
+        // (enqueueNotificationInternal 兜底入口) -> mPreferencesHelper.
+        for (Object base : new Object[]{outerOf(thisObject), thisObject}) {
+            if (base == null)
+                continue;
+            Object helper = null;
+            try {
+                helper = CakeReflection.getObjectField(base, "mPreferencesHelper");
+            } catch (Throwable ignored) {
             }
-        } catch (Throwable ignored) {
-        }
-        // 路径 2: thisObject 自身若是 NMS (enqueueNotificationInternal 兜底入口),
-        // 直接找它的 mPreferencesHelper.
-        try {
-            Object helper = CakeReflection.getObjectField(thisObject, "mPreferencesHelper");
-            int importance = invokeGetChannelImportance(helper, pkg, userId, channelId);
-            if (importance != NotificationDiagPolicy.IMPORTANCE_UNKNOWN)
-                return importance;
-        } catch (Throwable ignored) {
+            ChannelLookup result = invokeGetChannelImportance(
+                    helper, pkg, opPkg, userId, targetUid, channelId);
+            if (NotificationDiagPolicy.CHANNEL_LOOKUP_OK.equals(result.lookup))
+                return result;
+            best = preferLookup(best, result);
         }
         // 路径 3: Binder 入口自带的 getNotificationChannel (可能被权限检查拒绝).
-        return invokeGetChannelImportance(thisObject, pkg, userId, channelId);
+        ChannelLookup result = invokeGetChannelImportance(
+                thisObject, pkg, opPkg, userId, targetUid, channelId);
+        if (NotificationDiagPolicy.CHANNEL_LOOKUP_OK.equals(result.lookup))
+            return result;
+        return preferLookup(best, result);
     }
 
-    private static int invokeGetChannelImportance(Object target, String pkg, int userId,
-                                                  String channelId) {
+    /** null 比 failed 更有信息量 (至少反射通了), 优先保留. */
+    private static ChannelLookup preferLookup(ChannelLookup current, ChannelLookup candidate) {
+        if (candidate == null)
+            return current;
+        if (current == null)
+            return candidate;
+        if (NotificationDiagPolicy.CHANNEL_LOOKUP_NULL.equals(candidate.lookup)
+                && !NotificationDiagPolicy.CHANNEL_LOOKUP_NULL.equals(current.lookup))
+            return candidate;
+        return current;
+    }
+
+    private static Object outerOf(Object thisObject) {
+        try {
+            return CakeReflection.getObjectField(thisObject, "this$0");
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    /**
+     * 在 target 上按签名形状找 getNotificationChannel 并调用, 沿父类链找
+     * (getDeclaredMethods 只查声明类, 方法可能声明在父类).
+     * 支持的形状:
+     * <ul>
+     *     <li>PreferencesHelper: (String pkg, int uid, String channelId, boolean)</li>
+     *     <li>旧 helper: (String pkg, int uid, String channelId)</li>
+     *     <li>BinderService: (String callingPkg, String targetPkg, int userId, String channelId)</li>
+     *     <li>INotificationManager 旧式: (String pkg, String channelId)</li>
+     * </ul>
+     */
+    private static ChannelLookup invokeGetChannelImportance(Object target, String pkg,
+                                                            String opPkg, int userId,
+                                                            int targetUid, String channelId) {
         if (target == null)
-            return NotificationDiagPolicy.IMPORTANCE_UNKNOWN;
-        for (Method method : target.getClass().getDeclaredMethods()) {
-            if (!method.getName().equals("getNotificationChannel"))
-                continue;
-            Class<?>[] params = method.getParameterTypes();
-            Object[] invokeArgs = null;
-            if (params.length == 4 && params[0] == String.class && params[1] == int.class
-                    && params[2] == String.class && params[3] == boolean.class)
-                invokeArgs = new Object[]{pkg, userId, channelId, false};
-            else if (params.length == 3 && params[0] == String.class && params[1] == int.class
-                    && params[2] == String.class)
-                invokeArgs = new Object[]{pkg, userId, channelId};
-            if (invokeArgs == null)
-                continue;
+            return new ChannelLookup(NotificationDiagPolicy.IMPORTANCE_UNKNOWN,
+                    NotificationDiagPolicy.CHANNEL_LOOKUP_FAILED);
+        boolean sawNull = false;
+        for (Class<?> clazz = target.getClass(); clazz != null && clazz != Object.class;
+             clazz = clazz.getSuperclass()) {
+            Method[] methods;
             try {
-                method.setAccessible(true);
-                Object channel = method.invoke(target, invokeArgs);
-                if (channel instanceof NotificationChannel)
-                    return ((NotificationChannel) channel).getImportance();
-                return NotificationDiagPolicy.IMPORTANCE_UNKNOWN;
+                methods = clazz.getDeclaredMethods();
             } catch (Throwable ignored) {
-                return NotificationDiagPolicy.IMPORTANCE_UNKNOWN;
+                continue;
+            }
+            for (Method method : methods) {
+                if (!method.getName().equals("getNotificationChannel"))
+                    continue;
+                Class<?>[] params = method.getParameterTypes();
+                Object[] invokeArgs = null;
+                if (params.length == 4 && params[0] == String.class && params[1] == int.class
+                        && params[2] == String.class && params[3] == boolean.class)
+                    invokeArgs = new Object[]{pkg, targetUid, channelId, false};
+                else if (params.length == 4 && params[0] == String.class
+                        && params[1] == String.class && params[2] == int.class
+                        && params[3] == String.class)
+                    invokeArgs = new Object[]{
+                            opPkg == null || opPkg.isEmpty() ? pkg : opPkg, pkg, userId, channelId};
+                else if (params.length == 3 && params[0] == String.class
+                        && params[1] == int.class && params[2] == String.class)
+                    invokeArgs = new Object[]{pkg, targetUid, channelId};
+                else if (params.length == 2 && params[0] == String.class
+                        && params[1] == String.class)
+                    invokeArgs = new Object[]{pkg, channelId};
+                if (invokeArgs == null)
+                    continue;
+                try {
+                    method.setAccessible(true);
+                    Object channel = method.invoke(target, invokeArgs);
+                    if (channel instanceof NotificationChannel)
+                        return new ChannelLookup(
+                                ((NotificationChannel) channel).getImportance(),
+                                NotificationDiagPolicy.CHANNEL_LOOKUP_OK);
+                    if (channel == null)
+                        sawNull = true;
+                } catch (Throwable ignored) {
+                    // 权限拒绝/反射失败: 继续试其它形状与路径.
+                }
             }
         }
-        return NotificationDiagPolicy.IMPORTANCE_UNKNOWN;
+        return new ChannelLookup(NotificationDiagPolicy.IMPORTANCE_UNKNOWN,
+                sawNull ? NotificationDiagPolicy.CHANNEL_LOOKUP_NULL
+                        : NotificationDiagPolicy.CHANNEL_LOOKUP_FAILED);
+    }
+
+    // ------------------------------------------------------------ 勿扰/屏幕状态
+
+    /**
+     * 勿扰模式值 (Settings.Global.ZEN_MODE_*: 0=关, 1=重要优先, 2=完全静音, 3=仅闹钟).
+     * 反射 NMS 的 mZenModeHelper.getZenMode(), 拿不到返回 "unknown".
+     */
+    private static String zenMode(Object thisObject) {
+        for (Object base : new Object[]{outerOf(thisObject), thisObject}) {
+            if (base == null)
+                continue;
+            try {
+                Object helper = CakeReflection.getObjectField(base, "mZenModeHelper");
+                if (helper == null)
+                    continue;
+                for (Class<?> clazz = helper.getClass();
+                     clazz != null && clazz != Object.class; clazz = clazz.getSuperclass()) {
+                    try {
+                        Method method = clazz.getDeclaredMethod("getZenMode");
+                        method.setAccessible(true);
+                        Object result = method.invoke(helper);
+                        if (result instanceof Number)
+                            return String.valueOf(((Number) result).intValue());
+                    } catch (Throwable ignored) {
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return "unknown";
+    }
+
+    private static String boolOrUnknown(Boolean value) {
+        return value == null ? "unknown" : value.toString();
+    }
+
+    /** 屏幕是否亮屏可交互; 拿不到 context 返回 null. */
+    private static Boolean screenInteractive() {
+        try {
+            Context context = ActivityManagerService.getContext();
+            if (context == null)
+                return null;
+            PowerManager powerManager =
+                    (PowerManager) context.getSystemService(Context.POWER_SERVICE);
+            return powerManager == null ? null : powerManager.isInteractive();
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    /** 锁屏是否锁定; 拿不到 context 返回 null. */
+    private static Boolean keyguardLocked() {
+        try {
+            Context context = ActivityManagerService.getContext();
+            if (context == null)
+                return null;
+            KeyguardManager keyguardManager =
+                    (KeyguardManager) context.getSystemService(Context.KEYGUARD_SERVICE);
+            return keyguardManager == null ? null : keyguardManager.isKeyguardLocked();
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 }
