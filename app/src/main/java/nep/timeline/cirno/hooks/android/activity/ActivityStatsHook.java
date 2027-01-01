@@ -126,8 +126,10 @@ public class ActivityStatsHook extends MethodHook {
     }
 
     private static boolean keepBubbleAppsUnfrozen() {
+        // 默认关闭: 配置还没加载完成时按关处理, 与 GlobalSettings 字段默认值一致,
+        // 只有用户手动开启后才豁免气泡应用.
         GlobalSettings globalSettings = GlobalVars.globalSettings;
-        return globalSettings == null || globalSettings.keepBubbleAppsUnfrozen;
+        return globalSettings != null && globalSettings.keepBubbleAppsUnfrozen;
     }
 
     /**

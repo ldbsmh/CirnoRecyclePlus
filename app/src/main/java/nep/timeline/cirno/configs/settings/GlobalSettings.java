@@ -34,11 +34,12 @@ public class GlobalSettings {
     /**
      * 气泡小窗存在期间不冻结该应用 (含气泡收起贴边状态).
      *
-     * <p>默认开启: 气泡是用户主动留下的窗口, 收起后冻结会让点图标展开走 TaskView
-     * 恢复时撞上冻结进程 (展开慢 / 空白). 关闭后行为与旧版完全一致: 气泡收起后
-     * 按普通后台应用冻结. 改完 2 秒内热重载到 system_server, 不用重启.
+     * <p>默认关闭, 需要用户在设置里手动开启: 开启后气泡收起贴边也不冻结,
+     * 点图标展开走 TaskView 恢复不用等解冻; 关闭 (默认) 时行为与旧版完全一致,
+     * 气泡收起后按普通后台应用冻结. 旧配置文件没有这个字段时 Gson 反序列化
+     * 保留字段初始值, 即默认关. 改完 2 秒内热重载到 system_server, 不用重启.
      */
-    public boolean keepBubbleAppsUnfrozen = true;
+    public boolean keepBubbleAppsUnfrozen = false;
 
     /**
      * 校正后的网速豁免阈值 (KB/s); {@code <= 0} 表示关闭网速豁免.

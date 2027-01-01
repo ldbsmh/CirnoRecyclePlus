@@ -763,8 +763,8 @@ public class FreezerService {
     /**
      * 该应用当前是否受「气泡小窗不冻结」保护: 有气泡任务且全局开关开启.
      *
-     * <p>配置还没加载完成时按开关默认值 (开启) 处理, 与 GlobalSettings 字段默认值一致,
-     * 避免配置就绪前把刚留下的气泡应用冻住. 冻结门 / 回收门 / 状态显示共用这一份判断,
+     * <p>开关默认关闭、需用户手动开启; 配置还没加载完成时按关处理,
+     * 与 GlobalSettings 字段默认值一致. 冻结门 / 回收门 / 状态显示共用这一份判断,
      * 保证开关关闭时所有入口一起回到旧行为.
      */
     public static boolean isBubbleProtected(AppState appState) {
@@ -772,7 +772,7 @@ public class FreezerService {
             return false;
         GlobalSettings globalSettings = GlobalVars.globalSettings;
         return BubblePolicy.isProtected(true,
-                globalSettings == null || globalSettings.keepBubbleAppsUnfrozen);
+                globalSettings != null && globalSettings.keepBubbleAppsUnfrozen);
     }
 
     public static void temporaryUnfreezeIfNeed(int uid, String reason, long interval) {

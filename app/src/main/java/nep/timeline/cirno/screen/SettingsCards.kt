@@ -775,21 +775,21 @@ internal fun SettingsCard(
 /**
  * 气泡小窗不冻结开关: 控制 GlobalSettings.keepBubbleAppsUnfrozen.
  *
- * <p>默认开: 气泡 (含收起贴边) 存在期间不冻结该应用, 点气泡图标展开不用等解冻.
- * 关闭后气泡收起按普通后台应用冻结, 与旧版行为一致.
+ * <p>默认关, 需用户手动开启: 开启后气泡 (含收起贴边) 存在期间不冻结该应用,
+ * 点气泡图标展开不用等解冻; 关闭时气泡收起按普通后台应用冻结, 与旧版行为一致.
  * 写配置走 ConfigWriter + saveConfigSU, system_server 2 秒内热重载, 不用重启.
  */
 @Composable
 private fun BubbleNoFreezeSwitchRow() {
     var enabled by remember {
-        mutableStateOf(GlobalVars.globalSettings?.keepBubbleAppsUnfrozen ?: true)
+        mutableStateOf(GlobalVars.globalSettings?.keepBubbleAppsUnfrozen ?: false)
     }
     var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
     LaunchedEffect(GlobalVars.globalSettings?.keepBubbleAppsUnfrozen) {
-        enabled = GlobalVars.globalSettings?.keepBubbleAppsUnfrozen ?: true
+        enabled = GlobalVars.globalSettings?.keepBubbleAppsUnfrozen ?: false
     }
 
     val toggle: (Boolean) -> Unit = { value -> toggleBubbleNoFreeze(value, enabled, busy, scope) { ok ->

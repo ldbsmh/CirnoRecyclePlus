@@ -1,6 +1,10 @@
 package nep.timeline.cirno.services;
 
+import com.google.gson.Gson;
+
 import org.junit.Test;
+
+import nep.timeline.cirno.configs.settings.GlobalSettings;
 
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
@@ -49,5 +53,15 @@ public class BubblePolicyTest {
     @Test
     public void switchOffRestoresOldBehavior() {
         assertTrue(BubblePolicy.shouldScheduleFreezeOnStopped(true, false));
+    }
+
+    @Test
+    public void bubbleNoFreezeDefaultsOffUntilManuallyEnabled() {
+        // 默认关: 新装 / 旧配置文件没有这个字段时都不豁免, 必须用户手动开启.
+        assertFalse(new GlobalSettings().keepBubbleAppsUnfrozen);
+        assertFalse(new Gson().fromJson("{}", GlobalSettings.class).keepBubbleAppsUnfrozen);
+        // 用户手动开启后写进配置的 true 正常保留.
+        assertTrue(new Gson().fromJson("{\"keepBubbleAppsUnfrozen\":true}",
+                GlobalSettings.class).keepBubbleAppsUnfrozen);
     }
 }
