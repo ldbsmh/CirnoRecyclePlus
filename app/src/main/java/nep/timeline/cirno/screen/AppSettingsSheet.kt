@@ -843,6 +843,7 @@ private fun AppStatusLine(appState: AppRuntimeState?, moduleAlive: Boolean) {
         appState.frozenProcesses > 0 ->
             "部分冻结 (${appState.frozenProcesses}/${appState.liveProcesses} 进程)" to Color(0xFFFFA000)
         appState.visible -> "前台运行中 (${appState.liveProcesses} 进程)" to Color(0xFF2196F3)
+        appState.bubble -> "气泡小窗中 (${appState.liveProcesses} 进程)" to Color(0xFF9C27B0)
         appState.audio -> "后台播放音频中 (${appState.liveProcesses} 进程)" to Color(0xFF9C27B0)
         else -> "后台运行中 (${appState.liveProcesses} 进程)" to Color(0xFF757575)
     }

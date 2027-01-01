@@ -224,6 +224,10 @@ fun AppearanceSettingsCard() {
 @Composable
 fun GeneralSettingsCard() {
     SettingsCard("通用设置") {
+        BubbleNoFreezeSwitchRow()
+
+        HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
+
         DebugLogSwitchRow()
 
         HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
@@ -765,6 +769,68 @@ internal fun SettingsCard(
             HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
             content()
         }
+    }
+}
+
+/**
+ * 气泡小窗不冻结开关: 控制 GlobalSettings.keepBubbleAppsUnfrozen.
+ *
+ * <p>默认关, 需用户手动开启: 开启后气泡 (含收起贴边) 存在期间不冻结该应用,
+ * 点气泡图标展开不用等解冻; 关闭时气泡收起按普通后台应用冻结, 与旧版行为一致.
+ * 写配置走 ConfigWriter + saveConfigSU, system_server 2 秒内热重载, 不用重启.
+ */
+@Composable
+private fun BubbleNoFreezeSwitchRow() {
+    var enabled by remember {
+        mutableStateOf(GlobalVars.globalSettings?.keepBubbleAppsUnfrozen ?: false)
+    }
+    var busy by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+
+    LaunchedEffect(GlobalVars.globalSettings?.keepBubbleAppsUnfrozen) {
+        enabled = GlobalVars.globalSettings?.keepBubbleAppsUnfrozen ?: false
+    }
+
+    val toggle: (Boolean) -> Unit = { value -> toggleBubbleNoFreeze(value, enabled, busy, scope) { ok ->
+        if (ok) enabled = value
+        busy = false
+        if (!ok) Toast.makeText(context, "保存气泡小窗开关失败", Toast.LENGTH_SHORT).show()
+    } }
+
+    SettingsSwitchRow(
+        title = "气泡小窗不冻结",
+        subtitle = "应用有气泡小窗（含收起贴边）时不冻结它，点气泡图标展开即用；" +
+            "气泡划掉后恢复冻结。关闭后气泡收起按普通后台应用冻结",
+        checked = enabled,
+        onCheckedChange = toggle
+    )
+}
+
+private fun toggleBubbleNoFreeze(
+    value: Boolean,
+    previous: Boolean,
+    busy: Boolean,
+    scope: CoroutineScope,
+    onDone: (Boolean) -> Unit,
+) {
+    if (busy)
+        return
+    scope.launch {
+        val ok = withContext(Dispatchers.IO) {
+            runCatching {
+                synchronized(ConfigWriter.LOCK) {
+                    val global = GlobalVars.globalSettings
+                        ?: GlobalSettings().also { GlobalVars.globalSettings = it }
+                    global.keepBubbleAppsUnfrozen = value
+                    if (!ConfigManager.manager.saveConfigSU()) {
+                        global.keepBubbleAppsUnfrozen = previous
+                        throw IllegalStateException("配置文件写入失败 (可能是 root 权限或磁盘问题)")
+                    }
+                }
+            }.isSuccess
+        }
+        onDone(ok)
     }
 }
 

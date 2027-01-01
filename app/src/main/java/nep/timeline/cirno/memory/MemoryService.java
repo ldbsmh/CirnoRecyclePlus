@@ -14,6 +14,7 @@ import nep.timeline.cirno.entity.AppRecord;
 import nep.timeline.cirno.entity.AppState;
 import nep.timeline.cirno.log.Log;
 import nep.timeline.cirno.services.AppService;
+import nep.timeline.cirno.services.FreezerService;
 import nep.timeline.cirno.threads.Handlers;
 import nep.timeline.cirno.utils.PushChannelGuard;
 import nep.timeline.cirno.virtuals.ProcessRecord;
@@ -524,7 +525,8 @@ public class MemoryService {
             return false;
 
         if (appState.isVisible() || appState.isLocation() || appState.isAudio()
-                || appState.isRecording() || appState.isVpn() || appState.isOverlay())
+                || appState.isRecording() || appState.isVpn() || appState.isOverlay()
+                || FreezerService.isBubbleProtected(appState))
             return false;
 
         if (settings.frozenOnly && !appRecord.isFrozen())

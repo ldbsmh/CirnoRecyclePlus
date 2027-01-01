@@ -988,6 +988,7 @@ private fun AppStatusBadge(appState: AppRuntimeState?, runtimeAvailable: Boolean
 
         appState.frozenProcesses > 0 -> "部分冻结" to scheme.tertiary
         appState.visible -> "前台运行" to scheme.primary
+        appState.bubble -> "气泡中" to scheme.tertiary
         appState.audio -> "后台播放" to scheme.tertiary
         else -> "后台运行 · ${appState.liveProcesses} 进程" to scheme.onSurfaceVariant
     }
