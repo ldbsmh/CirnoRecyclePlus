@@ -12,23 +12,30 @@ import static org.junit.Assert.assertTrue;
 public class BubblePolicyTest {
     @Test
     public void notificationBubbleSignalIsBubble() {
-        assertTrue(BubblePolicy.isBubbleSignal(true, false));
+        assertTrue(BubblePolicy.isBubbleSignal(true, false, false));
     }
 
     @Test
-    public void organizedTaskSignalIsBubble() {
-        // 通用应用气泡 launchedFromBubble 为 false, 靠 organizer 任务信号命中.
-        assertTrue(BubblePolicy.isBubbleSignal(false, true));
+    public void createdByOrganizerSignalIsBubble() {
+        // 通用应用气泡 launchedFromBubble 为 false, 靠 organizer 创建任务信号命中.
+        assertTrue(BubblePolicy.isBubbleSignal(false, true, true));
     }
 
     @Test
     public void bothSignalsIsBubble() {
-        assertTrue(BubblePolicy.isBubbleSignal(true, true));
+        assertTrue(BubblePolicy.isBubbleSignal(true, true, true));
     }
 
     @Test
     public void noSignalIsNotBubble() {
-        assertFalse(BubblePolicy.isBubbleSignal(false, false));
+        assertFalse(BubblePolicy.isBubbleSignal(false, false, false));
+    }
+
+    @Test
+    public void organizedAloneIsNotBubble() {
+        // 回归用例 (2027-01-01 真机误判): Shell organizer 接管普通 root task,
+        // 正常全屏应用 isOrganized 为 true, 不能据此登记为气泡.
+        assertFalse(BubblePolicy.isBubbleSignal(false, false, true));
     }
 
     @Test
