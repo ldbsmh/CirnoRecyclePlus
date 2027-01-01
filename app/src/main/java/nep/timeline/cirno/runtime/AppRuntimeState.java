@@ -26,6 +26,8 @@ public class AppRuntimeState {
     public boolean vpn;
     /** 正在显示悬浮窗 (应用侧可见 + AppOps 允许, 两个来源的交集). */
     public boolean overlay;
+    /** 存在气泡小窗且「气泡不冻结」开关开启 (旧状态文件没有该字段时为 false). */
+    public boolean bubble;
 
     /**
      * 应用 cgroup 的 {@code memory.current} (字节), 0 表示未知 (读不到 / 内核没开 memory 控制器).

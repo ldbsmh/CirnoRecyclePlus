@@ -27,6 +27,16 @@ public class AppState {
      */
     private volatile boolean overlay = false;
     /**
+     * 应用存在气泡小窗 (通知气泡 / 应用气泡, 含收起贴边状态).
+     *
+     * <p>气泡展开时 Activity 是 resumed/paused, 只看 visible 就不会冻结; 问题在收起贴边后
+     * Activity stopped, 按后台冻结后点气泡图标展开走的是 TaskView 恢复、不经过
+     * startActivity 解冻钩子, 展开会慢甚至空白. 因此气泡任务存在期间整应用不冻结,
+     * 气泡被划掉 (Activity destroyed) 后恢复正常冻结调度.
+     * 信号判定见 ActivityStatsHook: launchedFromBubble 或 task 由 organizer 创建.
+     */
+    private volatile boolean bubble = false;
+    /**
      * 最近一次采样到的网络速率 (字节/秒), 0 表示没有流量 / 未知.
      *
      * <p>由运行时状态线程每 2 秒采样一次写入 (见 NetworkSpeedMonitor), 冻结线程读它决定
@@ -37,6 +47,8 @@ public class AppState {
     private final Set<IBinder> locationListeners = new HashSet<>();
     private final Set<Integer> interfaceIds = new HashSet<>();
     private final Set<Integer> recodingIds = new HashSet<>();
+    /** 处于气泡任务中的 Activity token. */
+    private final Set<IBinder> bubbleTokens = new HashSet<>();
     /** 已 addWindow 的悬浮窗 token. */
     private final Set<IBinder> windowTokens = new HashSet<>();
     /** 应用侧认为可见 (WindowState.setViewVisibility == VISIBLE) 的 token. */
@@ -179,5 +191,35 @@ public class AppState {
 
     public boolean isOverlay() {
         return overlay;
+    }
+
+    /**
+     * 登记一个气泡 Activity token.
+     *
+     * @return bubble 是否由「无气泡」翻转为「有气泡」 (调用方只需在 true 时打日志 / 解冻)
+     */
+    public synchronized boolean addBubbleToken(IBinder token) {
+        if (token == null || !bubbleTokens.add(token))
+            return false;
+        boolean wasBubble = bubble;
+        bubble = true;
+        return !wasBubble;
+    }
+
+    /**
+     * 移除一个气泡 Activity token (气泡划掉 / Activity 移出气泡任务).
+     *
+     * @return bubble 是否由「有气泡」翻转为「无气泡」
+     */
+    public synchronized boolean removeBubbleToken(IBinder token) {
+        if (token == null || !bubbleTokens.remove(token))
+            return false;
+        boolean wasBubble = bubble;
+        bubble = !bubbleTokens.isEmpty();
+        return wasBubble && !bubble;
+    }
+
+    public boolean isBubble() {
+        return bubble;
     }
 }

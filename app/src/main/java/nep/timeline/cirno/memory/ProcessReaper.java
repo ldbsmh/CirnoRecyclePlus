@@ -125,7 +125,8 @@ public final class ProcessReaper {
                 && !appState.isLocation()
                 && !appState.isAudio()
                 && !appState.isRecording()
-                && !appState.isVpn();
+                && !appState.isVpn()
+                && !FreezerService.isBubbleProtected(appState);
     }
 
     private static List<Candidate> collectCandidates(AppRecord appRecord, MemorySettings settings) {

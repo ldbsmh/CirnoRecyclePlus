@@ -356,6 +356,7 @@ public final class RuntimeStateService {
             app.recording = appState.isRecording();
             app.vpn = appState.isVpn();
             app.overlay = appState.isOverlay();
+            app.bubble = FreezerService.isBubbleProtected(appState);
             // 网速: 跟着 2 秒 tick 采样 (NetworkSpeedMonitor 内部限频到每秒一次), 结果写回
             // AppState, 这样状态文件显示的值和冻结判断用的值是同一份, 不会对不上.
             // 写进状态文件前量化到 1 KB/s: 精确字节/秒会让「去掉时间戳的内容签名」只要有
@@ -692,6 +693,8 @@ public final class RuntimeStateService {
                 return "应用正在前台, 已阻止冻结: " + name;
             if (appState.isOverlay())
                 return "应用正在显示悬浮窗, 已阻止冻结: " + name;
+            if (FreezerService.isBubbleProtected(appState))
+                return "应用有气泡小窗, 已阻止冻结: " + name;
             if (appState.isAudio() && options.keepAudio)
                 return "应用正在后台播放音频, 按设置不冻结: " + name;
             // 定位 / 录音 / VPN 保护以前是写死的, 现在跟自动冻结一样按应用选项控制
@@ -751,6 +754,8 @@ public final class RuntimeStateService {
                 return "应用正在前台, 已阻止冻结进程 " + pid;
             if (appState.isOverlay())
                 return "应用正在显示悬浮窗, 已阻止冻结进程 " + pid;
+            if (FreezerService.isBubbleProtected(appState))
+                return "应用有气泡小窗, 已阻止冻结进程 " + pid;
             if (appState.isAudio() && options.keepAudio)
                 return "应用正在后台播放音频, 按设置不冻结进程 " + pid;
             // 与 freezeApp 保持一致: 三项保护改为按应用选项控制.

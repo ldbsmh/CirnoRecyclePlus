@@ -124,6 +124,10 @@ public class FreezerService {
         // 两个可见性来源 (WindowState.setViewVisibility + AppOps) 的交集在 OverlayHandler 里维护.
         if (appState.isOverlay())
             return;
+        // 气泡小窗存在期间不冻结 (含收起贴边): 展开走 TaskView 恢复, 不经过
+        // startActivity 解冻钩子, 冻住后点气泡图标会展开慢 / 空白.
+        if (isBubbleProtected(appState))
+            return;
         // 定位 / 录音 / VPN 三项保护以前是写死的, 现在按应用选项分别控制:
         // 默认全部关闭 (2.0.0 起), 要豁免就得在应用面板的「冻结选项」里自己打开.
         // 用户显式允许冻结 Google 服务时仍然跳过这三项 (保持原有 forceGoogle 语义).
@@ -535,9 +539,9 @@ public class FreezerService {
         // hook 因为 ROM 差异没装上 / 没命中, 用户切回来的画面就会一直卡在最后一帧. 这里每
         // 2 秒的对齐里补一次, 保证最坏情况 2 秒内恢复, 不会永久卡死.
         AppState visibleState = appRecord.getAppState();
-        if (visibleState != null && visibleState.isVisible()
+        if (visibleState != null && (visibleState.isVisible() || isBubbleProtected(visibleState))
                 && (hasFrozenProcess(appRecord) || appRecord.isFrozen() || appRecord.isReportedFrozen())) {
-            Log.i(appRecord.getPackageNameWithUser() + " 已可见但仍有冻结进程, 解冻");
+            Log.i(appRecord.getPackageNameWithUser() + " 已可见 / 气泡中但仍有冻结进程, 解冻");
             thawLocked(appRecord);
             return;
         }
@@ -705,6 +709,8 @@ public class FreezerService {
             return false;
         if (appState.isOverlay())
             return false;
+        if (isBubbleProtected(appState))
+            return false;
         if (appState.isAudio() && options.keepAudio)
             return false;
         // 网速过高时先不补发: 等速率降下来, 下一次 reconcile (2 秒后) 会重新判断.
@@ -752,6 +758,21 @@ public class FreezerService {
         if (globalSettings == null)
             return 0;
         return globalSettings.effectiveNetworkSpeedThresholdKbps();
+    }
+
+    /**
+     * 该应用当前是否受「气泡小窗不冻结」保护: 有气泡任务且全局开关开启.
+     *
+     * <p>配置还没加载完成时按开关默认值 (开启) 处理, 与 GlobalSettings 字段默认值一致,
+     * 避免配置就绪前把刚留下的气泡应用冻住. 冻结门 / 回收门 / 状态显示共用这一份判断,
+     * 保证开关关闭时所有入口一起回到旧行为.
+     */
+    public static boolean isBubbleProtected(AppState appState) {
+        if (appState == null || !appState.isBubble())
+            return false;
+        GlobalSettings globalSettings = GlobalVars.globalSettings;
+        return BubblePolicy.isProtected(true,
+                globalSettings == null || globalSettings.keepBubbleAppsUnfrozen);
     }
 
     public static void temporaryUnfreezeIfNeed(int uid, String reason, long interval) {

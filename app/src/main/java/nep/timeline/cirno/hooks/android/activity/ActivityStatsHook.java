@@ -3,21 +3,29 @@ package nep.timeline.cirno.hooks.android.activity;
 import android.app.usage.UsageEvents;
 import android.os.IBinder;
 
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 
+import nep.timeline.cirno.GlobalVars;
+import nep.timeline.cirno.configs.settings.GlobalSettings;
 import nep.timeline.cirno.reflect.CakeHooker;
 import nep.timeline.cirno.virtuals.ActivityRecord;
 import nep.timeline.cirno.entity.AppRecord;
 import nep.timeline.cirno.framework.MethodHook;
 import nep.timeline.cirno.log.Log;
+import nep.timeline.cirno.services.BubblePolicy;
 import nep.timeline.cirno.services.FreezerService;
 import nep.timeline.cirno.threads.FreezerHandler;
 
 public class ActivityStatsHook extends MethodHook {
     private static final Map<IBinder, ActivityRecord> activityRecords = new ConcurrentHashMap<>();
     private static final List<Integer> events = List.of(UsageEvents.Event.ACTIVITY_RESUMED, UsageEvents.Event.ACTIVITY_PAUSED, UsageEvents.Event.ACTIVITY_STOPPED, UsageEvents.Event.ACTIVITY_STOPPED + 1);
+    /** 反射方法缓存 (含负缓存): 本 hook 在 WMS 锁栈里跑, 不能每次事件都重新找方法. */
+    private static final Map<String, Optional<Method>> METHOD_CACHE = new ConcurrentHashMap<>();
 
     public ActivityStatsHook(ClassLoader classLoader) {
         super(classLoader);
@@ -62,6 +70,13 @@ public class ActivityStatsHook extends MethodHook {
                 if (appRecord == null)
                     return;
 
+                boolean destroyed = event == UsageEvents.Event.ACTIVITY_STOPPED + 1;
+                // 气泡信号评估必须在改 visible 之前: stopped 正是气泡收起贴边的时刻,
+                // 要先登记气泡状态, 下面才知道该不该安排冻结. destroyed 时信号可能已失效,
+                // 只做清除, 不再评估.
+                if (!destroyed)
+                    updateBubbleState(appRecord, activityObject, activityRecord.getToken());
+
                 if (event == UsageEvents.Event.ACTIVITY_RESUMED) {
                     appRecord.getAppState().getActivities().add(activityRecord.getToken());
                     if (appRecord.getAppState().setVisible(true)) {
@@ -84,17 +99,136 @@ public class ActivityStatsHook extends MethodHook {
 
                 // ACTIVITY_STOPPED / ACTIVITY_DESTROYED 才是真正不可见.
                 appRecord.getAppState().getActivities().remove(activityRecord.getToken());
-                if (event == UsageEvents.Event.ACTIVITY_STOPPED + 1)
+                if (destroyed) {
                     activityRecords.remove(record.getToken());
+                    // 气泡被划掉: 清除气泡登记. 若这是最后一个气泡且应用已不可见,
+                    // 恢复正常冻结调度 (气泡存在期间一直没安排过).
+                    if (appRecord.getAppState().removeBubbleToken(activityRecord.getToken())) {
+                        Log.i(appRecord.getPackageNameWithUser() + " 气泡小窗已消失, 恢复冻结调度");
+                        if (appRecord.getAppState().getActivities().isEmpty()
+                                && !appRecord.getAppState().isVisible())
+                            FreezerHandler.sendFreezeMessage(appRecord, 5000);
+                    }
+                }
 
                 if (appRecord.getAppState().getActivities().isEmpty()) {
                     if (appRecord.getAppState().setVisible(false)) {
                         Log.d(appRecord.getPackageNameWithUser() + " 进入后台");
-                        FreezerHandler.sendFreezeMessage(appRecord, 5000);
+                        // 气泡收起贴边也会走到这里 (stopped): 气泡还在就不安排冻结,
+                        // 等气泡划掉时由 destroyed 路径安排. 开关关闭时照旧安排.
+                        if (BubblePolicy.shouldScheduleFreezeOnStopped(
+                                appRecord.getAppState().isBubble(), keepBubbleAppsUnfrozen()))
+                            FreezerHandler.sendFreezeMessage(appRecord, 5000);
                     }
                 }
             }
         };
+    }
+
+    private static boolean keepBubbleAppsUnfrozen() {
+        GlobalSettings globalSettings = GlobalVars.globalSettings;
+        return globalSettings == null || globalSettings.keepBubbleAppsUnfrozen;
+    }
+
+    /**
+     * 评估气泡信号并更新 AppState 的气泡登记, 状态翻转时打一行判别日志.
+     *
+     * <p>信号: {@code getLaunchedFromBubble()} (通知气泡) 或所在 Task 由 organizer
+     * 创建 (应用气泡的 TaskView 任务). windowingMode 只进日志不参与判定.
+     * 全部反射安全降级: 方法/字段缺失或抛异常一律按 false / -1 处理,
+     * 绝不在 WMS 锁栈里抛异常.
+     */
+    private static void updateBubbleState(AppRecord appRecord, Object activityObject, IBinder token) {
+        try {
+            boolean launchedFromBubble = callBoolean(activityObject, "getLaunchedFromBubble")
+                    || getBooleanField(activityObject, "mLaunchedFromBubble");
+            Object task = callObject(activityObject, "getTask");
+            if (task == null)
+                task = getObjectField(activityObject, "task");
+            boolean organizedTask = task != null
+                    && (callBoolean(task, "isCreatedByOrganizer") || callBoolean(task, "isOrganized"));
+
+            if (BubblePolicy.isBubbleSignal(launchedFromBubble, organizedTask)) {
+                if (appRecord.getAppState().addBubbleToken(token)) {
+                    int windowingMode = callInt(activityObject, "getWindowingMode", -1);
+                    if (windowingMode < 0 && task != null)
+                        windowingMode = callInt(task, "getWindowingMode", -1);
+                    Log.i(appRecord.getPackageNameWithUser() + " 气泡小窗出现, 不冻结"
+                            + " launchedFromBubble=" + launchedFromBubble
+                            + " organizedTask=" + organizedTask
+                            + " windowingMode=" + windowingMode);
+                    // 气泡出现前可能已被冻结 (如先冻后开气泡): 无锁快速解冻, 同进入前台路径.
+                    FreezerService.temporaryUnfreezeFast(appRecord, "气泡小窗", 10_000L);
+                }
+            } else if (appRecord.getAppState().removeBubbleToken(token)) {
+                // Activity 已移出气泡任务 (如气泡展开为全屏): 清除登记,
+                // 后续 stopped 时按普通后台应用安排冻结.
+                Log.i(appRecord.getPackageNameWithUser() + " 已移出气泡小窗");
+            }
+        } catch (Throwable ignored) {
+            // 气泡判定失败只影响豁免, 不能影响 WMS 本身的事件处理.
+        }
+    }
+
+    private static Method cachedMethod(Class<?> clazz, String name) {
+        String key = clazz.getName() + '#' + name;
+        Optional<Method> cached = METHOD_CACHE.get(key);
+        if (cached != null)
+            return cached.orElse(null);
+        Method method = null;
+        try {
+            method = clazz.getMethod(name);
+            method.setAccessible(true);
+        } catch (Throwable ignored) {
+            // 负缓存: ROM 上没有这个方法就别每次事件都重试.
+        }
+        METHOD_CACHE.put(key, Optional.ofNullable(method));
+        return method;
+    }
+
+    private static Object callObject(Object target, String methodName) {
+        if (target == null)
+            return null;
+        try {
+            Method method = cachedMethod(target.getClass(), methodName);
+            return method == null ? null : method.invoke(target);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static boolean callBoolean(Object target, String methodName) {
+        Object value = callObject(target, methodName);
+        return value instanceof Boolean && (Boolean) value;
+    }
+
+    private static int callInt(Object target, String methodName, int fallback) {
+        Object value = callObject(target, methodName);
+        return value instanceof Number ? ((Number) value).intValue() : fallback;
+    }
+
+    private static Object getObjectField(Object target, String fieldName) {
+        if (target == null)
+            return null;
+        try {
+            Class<?> clazz = target.getClass();
+            while (clazz != null) {
+                try {
+                    Field field = clazz.getDeclaredField(fieldName);
+                    field.setAccessible(true);
+                    return field.get(target);
+                } catch (NoSuchFieldException e) {
+                    clazz = clazz.getSuperclass();
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private static boolean getBooleanField(Object target, String fieldName) {
+        Object value = getObjectField(target, fieldName);
+        return value instanceof Boolean && (Boolean) value;
     }
 
     /**
