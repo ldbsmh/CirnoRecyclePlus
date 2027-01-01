@@ -136,7 +136,9 @@ public class ActivityStatsHook extends MethodHook {
      * 评估气泡信号并更新 AppState 的气泡登记, 状态翻转时打一行判别日志.
      *
      * <p>信号: {@code getLaunchedFromBubble()} (通知气泡) 或所在 Task 由 organizer
-     * 创建 (应用气泡的 TaskView 任务). windowingMode 只进日志不参与判定.
+     * 创建 {@code isCreatedByOrganizer()} (应用气泡的 TaskView 任务).
+     * {@code isOrganized()} 与 windowingMode 只进日志不参与判定: Shell organizer
+     * 接管普通 root task, 全屏应用 isOrganized 也为 true, 拿它判定会误登记.
      * 全部反射安全降级: 方法/字段缺失或抛异常一律按 false / -1 处理,
      * 绝不在 WMS 锁栈里抛异常.
      */
@@ -147,17 +149,20 @@ public class ActivityStatsHook extends MethodHook {
             Object task = callObject(activityObject, "getTask");
             if (task == null)
                 task = getObjectField(activityObject, "task");
-            boolean organizedTask = task != null
-                    && (callBoolean(task, "isCreatedByOrganizer") || callBoolean(task, "isOrganized"));
+            boolean createdByOrganizer = task != null
+                    && callBoolean(task, "isCreatedByOrganizer");
+            // organized 只进日志对照, 不参与判定 (普通全屏应用也为 true).
+            boolean organized = task != null && callBoolean(task, "isOrganized");
 
-            if (BubblePolicy.isBubbleSignal(launchedFromBubble, organizedTask)) {
+            if (BubblePolicy.isBubbleSignal(launchedFromBubble, createdByOrganizer, organized)) {
                 if (appRecord.getAppState().addBubbleToken(token)) {
                     int windowingMode = callInt(activityObject, "getWindowingMode", -1);
                     if (windowingMode < 0 && task != null)
                         windowingMode = callInt(task, "getWindowingMode", -1);
                     Log.i(appRecord.getPackageNameWithUser() + " 气泡小窗出现, 不冻结"
                             + " launchedFromBubble=" + launchedFromBubble
-                            + " organizedTask=" + organizedTask
+                            + " createdByOrganizer=" + createdByOrganizer
+                            + " organized=" + organized
                             + " windowingMode=" + windowingMode);
                     // 气泡出现前可能已被冻结 (如先冻后开气泡): 无锁快速解冻, 同进入前台路径.
                     FreezerService.temporaryUnfreezeFast(appRecord, "气泡小窗", 10_000L);
