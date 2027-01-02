@@ -21,6 +21,8 @@ $ErrorActionPreference = 'Stop'
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
 
+Set-Location -LiteralPath $repoRoot
+
 # ---------------------------------------------------------------------------
 # 环境兜底: 让脚本在没有额外配置的 Windows 上也能直接跑
 # ---------------------------------------------------------------------------
@@ -42,6 +44,12 @@ if (-not $JdkHome) { $JdkHome = $env:JAVA_HOME }
 if (-not $JdkHome -and (Test-Path 'D:\deepseek\tools\jdk-25')) { $JdkHome = 'D:\deepseek\tools\jdk-25' }
 if (-not $AndroidSdk) { $AndroidSdk = $env:ANDROID_HOME }
 if (-not $AndroidSdk -and (Test-Path 'D:\deepseek\tools\android-sdk')) { $AndroidSdk = 'D:\deepseek\tools\android-sdk' }
+
+# 仓库同级 .tools 目录（本机可移植工具链）
+$localTools = Join-Path (Split-Path -Parent $repoRoot) '.tools'
+if (-not $JdkHome -and (Test-Path (Join-Path $localTools 'jdk-25'))) { $JdkHome = Join-Path $localTools 'jdk-25' }
+if (-not $AndroidSdk -and (Test-Path (Join-Path $localTools 'android-sdk'))) { $AndroidSdk = Join-Path $localTools 'android-sdk' }
+if (-not $env:GRADLE_USER_HOME -and (Test-Path (Join-Path $localTools 'gradle-home'))) { $env:GRADLE_USER_HOME = Join-Path $localTools 'gradle-home' }
 
 if (-not $JdkHome -or -not (Test-Path (Join-Path $JdkHome 'bin\java.exe'))) {
     throw '找不到 JDK 25。请设置 JAVA_HOME 或传 -JdkHome。'
@@ -93,10 +101,7 @@ Write-Host '=== 打包模块 zip ==='
 & (Join-Path $PSScriptRoot 'package-module.ps1')
 if ($LASTEXITCODE -ne 0) { throw "模块打包失败 (exit $LASTEXITCODE)" }
 
-Write-Host ''
-Write-Host '=== 打包 ColorOS OTA 独立模块 ==='
-& (Join-Path $PSScriptRoot 'package-ota-module.ps1')
-if ($LASTEXITCODE -ne 0) { throw "OTA 模块打包失败 (exit $LASTEXITCODE)" }
+# 独立 ColorOS 更新禁用模块仅保留源码，不再参与本地一键构建或 Release 发布。
 
 Write-Host ''
 Write-Host '全部完成。产物在 dist\ 目录。'

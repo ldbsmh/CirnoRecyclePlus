@@ -37,6 +37,12 @@ public class AppRuntimeState {
      */
     public long memoryBytes;
 
+    /**
+     * true 表示 {@link #memoryBytes} 是 cgroup 读不到时的近似值:
+     * 应用各存活进程 /proc/&lt;pid&gt;/status 的 VmRSS 之和 (不含页缓存, 共享页可能重复计算).
+     */
+    public boolean memoryApprox;
+
     /** 最近一次采样到的网络速率 (字节/秒), 0 表示没有流量 / 采样不可用. */
     public long networkSpeedBps;
 

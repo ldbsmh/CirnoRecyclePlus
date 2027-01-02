@@ -48,9 +48,44 @@ public final class ProcessStat {
                 return Long.parseLong(parts[1]) * 1024L;
             }
         } catch (Throwable ignored) {
+            // status 在部分 ROM / hidepid 配置下不可读, 继续用 /proc/<pid>/stat 兜底.
+        }
+        return getRssBytesFromStat(pid);
+    }
+
+    /**
+     * 从 /proc/&lt;pid&gt;/stat 的第 24 列 (rss, 单位: 页) 读取进程 RSS.
+     *
+     * <p>system_server 本来就需要读取 stat 的 starttime, 所以这条路径通常比 status 更可靠.
+     */
+    private static long getRssBytesFromStat(int pid) {
+        try {
+            String content = new String(Files.readAllBytes(Paths.get("/proc/" + pid + "/stat")), StandardCharsets.UTF_8);
+            int end = content.lastIndexOf(')');
+            if (end < 0 || end + 2 >= content.length())
+                return -1L;
+
+            String[] parts = content.substring(end + 2).trim().split("\\s+");
+            // parts[0] 是 state (第 3 列), rss 是第 24 列 => 下标 21.
+            if (parts.length <= 21)
+                return -1L;
+
+            long pages = Long.parseLong(parts[21]);
+            if (pages <= 0L)
+                return 0L;
+
+            long pageSize = 4096L;
+            try {
+                long sysPageSize = android.system.Os.sysconf(android.system.OsConstants._SC_PAGESIZE);
+                if (sysPageSize > 0L)
+                    pageSize = sysPageSize;
+            } catch (Throwable ignored) {
+                // 极少数环境拿不到 sysconf 时按 4 KB 估算.
+            }
+            return pages * pageSize;
+        } catch (Throwable ignored) {
             return -1L;
         }
-        return -1L;
     }
 
     /**

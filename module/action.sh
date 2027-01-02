@@ -9,7 +9,7 @@ MODDIR=${0%/*}
 PKG=com.flyingr.cirnorecycle
 
 echo "********************************************"
-echo "- Cirno Recycle+ v2.1 (flyingr)"
+echo "- Cirno Recycle+ v2.9-beta (flyingr)"
 echo "********************************************"
 
 # 模块是否被禁用

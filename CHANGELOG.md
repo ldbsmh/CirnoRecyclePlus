@@ -13,6 +13,33 @@
 本文件只记录 **Cirno Recycle+（二改版）** 相对上游 Cirno 的改动。上游自己的更新记录请见
 [Freezer-Team/Cirno](https://github.com/Freezer-Team/Cirno)。
 
+## v2.2 — 2027-01-02
+
+> **正式版**，APK `versionCode=23`、`versionName=2.2`；主模块 `versionCode=22002`。
+> 上游正式版；已合并进本地 fork，版本号保本地 v2.9-beta/28，`update.json` 不随上游变更。
+
+### 修复
+
+- 软件列表读取增加多级兜底：`getInstalledApplications` 抛异常或返回空时，依次退回
+  `getInstalledPackages` 和 launcher 查询；全部失败时在列表页显示具体错误和重试按钮，
+  不再一直转圈或空白。Manifest 增加 launcher 的 `<queries>` 声明。
+- 内存采样在 uid cgroup 目录探测失败时，增加从存活进程 `/proc/<pid>/cgroup` 解析实际
+  `uid_*` 目录的兜底；cgroup 仍不可用时，再退回到累加各存活进程的 `/proc/<pid>/status`
+  `VmRSS`（界面以 `≈` 标记近似值，不含页缓存）。小于 1 MB 的运行中应用不再被量化成 0
+  （0 只表示未知）。
+- 首页「框架检测」在 `system_server` 未注入时读取 root 管理器状态：检测到 APatch 的
+  `selinux_mode=selinux_hide` 或 KernelSU 系的 `ksud feature get selinux_hide` 开启时，明确提示
+  关闭「隐藏 SELinux 修改 / SELinux 隐藏」后重启（LSPosed 会因 SELinux 策略检查失败而跳过注入）。
+
+### 改进
+
+- 软件列表每个应用后面都显示内存信息：运行中显示约 15 秒采样一次的 cgroup 实际占用，
+  未运行显示「未运行」，cgroup 不可用时显示 `≈ RSS` 近似值，两者都读不到才显示「内存未知」。
+- 软件列表在 `system_server` 未注入时显示顶部提示，说明暂时无法读取运行状态和内存占用，
+  避免用户误以为内存功能本身坏了。
+- 主模块新增 `sepolicy.rule`，重新声明 `system_server` / `zygote` 的 `execmem` 规则，
+  作为 root 管理器「隐藏 SELinux 修改」导致策略丢失时的兜底；打包脚本同步校验该文件。
+
 ## v2.4-beta — 2026-12-15
 
 > **测试版（pre-release）**，APK `versionCode=23`、`versionName=2.4-beta`；主模块 `versionCode=24000`。

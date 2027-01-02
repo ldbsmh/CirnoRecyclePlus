@@ -194,7 +194,7 @@ finally {
 }
 
 foreach ($required in @('module.prop', 'customize.sh', 'service.sh', 'post-fs-data.sh',
-        'action.sh', 'uninstall.sh', 'apk/CirnoRecyclePlus.apk',
+        'action.sh', 'uninstall.sh', 'sepolicy.rule', 'apk/CirnoRecyclePlus.apk',
         'META-INF/com/google/android/update-binary',
         'META-INF/com/google/android/updater-script')) {
     if ($names -notcontains $required) {

@@ -27,7 +27,7 @@ command -v set_perm >/dev/null 2>&1 || set_perm() { :; }
 command -v set_perm_recursive >/dev/null 2>&1 || set_perm_recursive() { :; }
 
 ui_print "********************************************"
-ui_print "- Cirno Recycle+ v2.1 (作者: flyingr)"
+ui_print "- Cirno Recycle+ v2.9-beta (作者: flyingr)"
 ui_print "- 基于 Cirno (GPL-3.0) 二次修改"
 ui_print "********************************************"
 
@@ -261,6 +261,8 @@ else
     ui_print "! 本模块是 LSPosed 模块, 必须先安装 LSPosed (Zygisk 版)"
     ui_print "! 否则内存回收和冻结功能都不会生效"
 fi
+ui_print "- 若 root 管理器开启了「隐藏 SELinux 修改 / SELinux 隐藏」，LSPosed 可能跳过"
+ui_print "  system_server 注入；如首页显示未注入，请关闭该开关后重启"
 ui_print "- 刷入完成, 重启后:"
 ui_print "  1) 打开 LSPosed -> 模块 -> 启用 Cirno Recycle+"
 ui_print "     (作用域已在 APK 里静态声明为「系统框架」, 无需手动勾选)"
@@ -270,5 +272,5 @@ ui_print "********************************************"
 ui_print "- 配置目录: /data/misc/CirnoRecycle"
 ui_print "- 运行日志: /data/misc/CirnoRecycle/log/current.log"
 ui_print "- millet 日志: /data/misc/CirnoRecycle/log/millet.log"
-ui_print "- 作者: flyingr  ·  版本: 2.1  ·  GPL-3.0"
+ui_print "- 作者: flyingr  ·  版本: 2.9-beta  ·  GPL-3.0"
 ui_print "********************************************"

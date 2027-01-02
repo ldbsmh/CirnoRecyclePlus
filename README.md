@@ -9,13 +9,14 @@
 > **AI 制作声明**：本项目的大部分代码由 AI 生成 / AI 辅助完成，真人作者已完成测试和部分修改。**如果你介意 AI 参与开发，请不要使用本项目。**
 >
 > 基于 [Freezer-Team/Cirno](https://github.com/Freezer-Team/Cirno)（原 [Nep-Timeline/Cirno](https://github.com/Nep-Timeline/Cirno)）**二次修改**
-> 作者：**flyingr** · 版本：**2.1-beta（测试版）** · 协议：**GPL-3.0**
+> 作者：**flyingr** · 版本：**2.9-beta（本地 fork，已合并上游 v2.2）** · 协议：**GPL-3.0**
 >
 > 文档：[模块介绍 INTRO.md](INTRO.md) · [二次开发文档 DEVELOPMENT.md](DEVELOPMENT.md)
 
 **先说明：这是二改，不是原作者的作品。** 原项目「Cirno」的版权归 Nep-Timeline / Freezer-Team 所有，本仓库只是在其基础上加了内存回收和前台内存压制功能，并保持同样的 GPL-3.0 开源协议。
 
 **最新测试版 v2.1-beta**：装完之后可以手写 / 面板开关「强制忽略保护规则」（map 布尔，连硬保护名单也能单个放开，只影响冻结不影响回收，`android` 自身除外）；修复系统锁内 cgroup 写入与 PackageManager 查询导致的 watchdog 死锁；内置白名单对系统应用重新生效；各 OEM 桌面进硬保护名单。稳定版仍是 v2.0.2。完整记录见 [CHANGELOG.md](CHANGELOG.md)。下面 1.x 的描述保留作为历史，细节以当前版本与 [INTRO.md](INTRO.md) 为准。
+**上游 v2.2 已合并**：SELinux 隐藏兼容（`module/sepolicy.rule` + 开机重放 + 首页框架检测提示）、软件列表读取多级兜底与错误提示、软件列表内存占用显示（cgroup 优先，VmRSS 兜底）；版本号保本地，不随上游降级。
 
 **v1.4.1（热修）**：修复文件选择器 / 文档提供器卡死与代理类应用网络中断。Activity 启动前、ContentProvider 查询前、返回结果前都会先解冻目标进程；`ACTIVITY_PAUSED` 不再当成进入后台；文件选择器、常见代理 / 防火墙应用默认受保护；ANR 只对确实被冻结的进程抑制。保留 v1.4.0 的长时间冻结深度回收、MemAvailable 水位兜底、严格第三方 / 推送过滤，以及独立的 **ColorOS 17 系统更新禁用模块**。
 
@@ -75,6 +76,18 @@ Cirno 负责「把后台应用冻住省 CPU」，Cirno Recycle+ 在它基础上�
 | 35 | **MemAvailable 水位兜底** | PSI 不可用或低估压力时，按可用内存水位 + 迟滞触发回收；PSI 可用时取两者较大值 | ✅ |
 | 36 | **严格第三方 / 推送过滤** | 系统分区安装路径兜底；专门推送包整体跳过；`compactApp` 不压推送通道；深度回收只认容器型子进程白名单 | — |
 
+### 常见问题
+
+**开启 root 管理器的「隐藏 SELinux 修改」后模块不生效？**
+
+本模块依赖 LSPosed 注入 `system_server`。APatch 的「SELinux 模式 → SELinux 隐藏」、KernelSU 系的「隐藏 SELinux 修改」会让 LSPosed 的 SELinux 策略检查失败（日志里常见 `sepolicy was not loaded properly` / `execmem denied`），从而跳过 `system_server` 注入；此时模块代码不会执行，首页会显示「system_server 未注入」。
+
+本模块 App 首页的「框架检测」卡片会读取 root 管理器的公开配置：检测到 APatch（`selinux_mode=selinux_hide`）或 KernelSU 系（`ksud feature get selinux_hide` 为开启）时，会直接提示需要关闭哪个开关。模块也随包带了 `module/sepolicy.rule`（重新声明 `system_server` / `zygote` 的 `execmem` 规则）作为兜底。若仍显示未注入，请关闭该开关并重启手机——这是 root 管理器与 LSPosed 的兼容问题，不是模块自身 Hook 失败，LSPosed 跳过注入时本模块没有任何代码在 system_server 里运行。
+
+**软件列表空白？**
+
+App 读取应用列表会依次尝试「已安装应用 → 已安装包 → 可启动应用（launcher）」三种方式；仍失败时会在列表页显示具体错误和重试按钮，不再一直转圈或空白。若只显示可启动应用，通常是系统的包可见性限制，请允许本应用读取已安装应用列表（`QUERY_ALL_PACKAGES`）。软件列表每个应用后面现在都会显示内存：运行中的应用显示模块采样的实际占用，未运行显示「未运行」；cgroup 不可用时退回进程 VmRSS 之和并标为 `≈`，两者都读不到才显示「内存未知」。如果 `system_server` 未注入，列表顶部会提示暂时无法读取运行状态和内存。
+
 > 关于「GitHub 上能压制前台进程内存的模块」：我确实去找了。结论是**没有找到现成的、公开的、专门做 top-app `memory.high` 的 Magisk / LSPosed 模块**（GitHub 搜 `memory.high` 基本都是无关项目）。所以第 6、7、8 项是照着 AOSP 文档和几个内存优化项目的思路自己写的实现，不是直接搬的代码。没有引入 `process_madvise` JNI、没有改 lmkd 参数、没有改 zram 配置——这些要么需要 root shell / `CAP_SYS_NICE`，要么容易把设备调崩，不适合放进 LSPosed 模块里，所以没做。
 
 ## v1.4.0 新增：长时间冻结深度回收
@@ -98,13 +111,13 @@ Cirno 负责「把后台应用冻住省 CPU」，Cirno Recycle+ 在它基础上�
 - **`keepNetwork` 默认改为 true**：新配置默认不断 socket；旧配置里的 false 仍然有效，但文件选择器 / 代理包会被 `isProtected` 直接挡住。
 - **ANR 只对确实冻结的进程抑制**：普通第三方 App 卡住时系统仍会弹 ANR，不再表现为无提示的纯卡死。
 
-## 独立模块：ColorOS 17 系统更新禁用
+## 独立模块源码（不再发布）：ColorOS 17 系统更新禁用
 
-仓库额外提供一个**独立可选模块**：`Cirno-ColorOS17-OTA-Disabler-v1.4.1.zip`。
+`module-coloros17-ota/` 仅作为历史源码保留在仓库中，**不再随新版 Release 构建或发布独立 zip**。
 
-- 只针对 OPPO / OnePlus / realme 的 ColorOS 17（兼容 ColorOS 12+）；
-- 用 `pm disable-user` / `pm suspend` 禁用已知 OTA 包，不改 system 分区；
-- 卸载模块自动恢复；与 Cirno Recycle+ 主模块相互独立，可以单独刷入，也可以不刷。
+- 原先用于禁用 OPPO / OnePlus / realme 的 OTA 客户端，不改 system 分区，卸载可恢复；
+- 新版发布只提供源码包、主模块 zip 和独立 APK（校验附件为 `CHECKSUMS.txt`）；
+- 历史版本已有内容不追溯删除，后续发行流程不再生成或上传 `Cirno-ColorOS17-OTA-Disabler-*.zip`。
 
 ## 安装
 
@@ -296,14 +309,12 @@ powershell -ExecutionPolicy Bypass -File scripts\build-release.ps1
 
 # 一键构建（Linux / macOS / CI；macOS 自带 shasum，脚本已做兼容）
 bash scripts/package-module.sh
-bash scripts/package-ota-module.sh
 ```
 
 产物：
 
 - APK：`app/build/outputs/apk/release/app-release.apk`（仓库自带公开测试签名，见 [signing/README.md](signing/README.md)）
-- 模块 zip：`dist/Cirno-Recycle-Plus-v1.4.1.zip`
-- ColorOS OTA 模块：`dist/Cirno-ColorOS17-OTA-Disabler-v1.4.1.zip`
+- 主模块 zip：`dist/Cirno-Recycle-Plus-v<version>.zip`
 - 校验值：`dist/CHECKSUMS.txt`
 
 ## 目录结构
@@ -321,7 +332,7 @@ app/                        Android 应用（LSPosed 模块主体）
 module/                     刷入用的 Magisk/KernelSU/APatch 模块骨架
   customize.sh              刷入时自动安装 APK
   service.sh                开机兜底安装 / 修配置目录权限
-module-coloros17-ota/       独立的 ColorOS 17 系统更新禁用模块（不依赖主模块）
+module-coloros17-ota/       ColorOS 17 系统更新禁用模块源码（仅保留，不再发布）
   action.sh                 模块「操作」按钮：打印状态 + 打开设置
 scripts/                    一键构建 / 打包脚本
 signing/                    公开测试签名密钥

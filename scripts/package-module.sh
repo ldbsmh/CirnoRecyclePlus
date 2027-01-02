@@ -93,7 +93,7 @@ rm -f "$ZIP_PATH"
 )
 
 # 结构校验
-for required in module.prop customize.sh service.sh post-fs-data.sh action.sh uninstall.sh \
+for required in module.prop customize.sh service.sh post-fs-data.sh action.sh uninstall.sh sepolicy.rule \
     apk/CirnoRecyclePlus.apk META-INF/com/google/android/update-binary \
     META-INF/com/google/android/updater-script; do
     if ! unzip -l "$ZIP_PATH" | grep -q " $required\$"; then
