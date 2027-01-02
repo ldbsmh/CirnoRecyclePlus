@@ -8,6 +8,14 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
 
+    <!-- 系统未授予 QUERY_ALL_PACKAGES 时，仍能通过 launcher 入口列出可启动应用。 -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
+
     <application
         android:name=".CirnoApp"
         android:enableOnBackInvokedCallback="true"

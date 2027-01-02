@@ -26,6 +26,7 @@ configure<ApplicationExtension> {
         // v2.0.2: 修复普通公告不显示、系统软件冻结开关自动关闭（开关不落盘 + 冻结侧不读开关）.
         // v2.1-beta: 装完之后可强制忽略内置保护规则（map 布尔, 含硬保护名单）、
         //            修复系统锁内 cgroup 写入 / PMS 查询导致的 watchdog 死锁.
+        // 合并上游 v2.2（SELinux 隐藏兼容、软件列表兜底、内存采样兜底），版本号保本地。
         versionName = "2.9-beta"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

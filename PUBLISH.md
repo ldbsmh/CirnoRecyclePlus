@@ -40,8 +40,8 @@ $git = 'D:\deepseek\tools\git\cmd\git.exe'
 推送 tag 后，`.github/workflows/release.yml` 会自动：
 
 1. 用 JDK 25 + Android SDK 36 构建 Release APK（仓库自带公开签名密钥，自动签名）；
-2. 跑 `scripts/package-module.sh` 打包成 `dist/Cirno-Recycle-Plus-v1.4.1.zip`，并跑 `scripts/package-ota-module.sh` 打包独立 ColorOS OTA 模块；
-3. 创建 GitHub Release，上传模块 zip 和 `CHECKSUMS.txt`。
+2. 跑 `scripts/package-module.sh` 打包主模块 zip，并将已签名 APK、源码包和校验值汇总到 `dist/`；独立 ColorOS OTA 模块不再打包；
+3. 创建 GitHub Release，只上传源码包、主模块 zip、独立 APK 和 `CHECKSUMS.txt`，不上传独立 ColorOS OTA 模块 zip。
 
 > 如果不想让 Actions 自动建 Release（例如想手动上传 APK / 源码包），可以先不推 tag，
 > 在网页上手动建 Release 并上传；`release.yml` 只在推 `v*` tag 时触发。
@@ -78,23 +78,21 @@ $git = 'D:\deepseek\tools\git\cmd\git.exe'
 ## 5. 本地构建 / 验证（不依赖 GitHub）
 
 ```powershell
-# 一键：单元测试 -> Release APK -> 主模块 zip -> ColorOS OTA 独立模块
+# 一键：单元测试 -> Release APK -> 主模块 zip（不含独立 ColorOS OTA 模块）
 powershell -ExecutionPolicy Bypass -File scripts\build-release.ps1
 
 # 只打包主模块 zip（APK 已经构建好时）
 powershell -ExecutionPolicy Bypass -File scripts\package-module.ps1
-
-# 只打包 ColorOS OTA 独立模块
-powershell -ExecutionPolicy Bypass -File scripts\package-ota-module.ps1
 ```
 
 产物在 `dist\`：
 
 - `Cirno-Recycle-Plus-v1.4.1.zip`：可直接刷入的主模块（里面带 `apk/CirnoRecyclePlus.apk`）
-- `Cirno-ColorOS17-OTA-Disabler-v1.4.1.zip`：独立的 ColorOS 17 系统更新禁用模块
 - `Cirno-Recycle-Plus-v1.4.1.apk`：独立 APK（可从 `app/build/outputs/apk/release/app-release.apk` 复制）
 - `Cirno-Recycle-Plus-v1.4.1-source.zip`：源码包
 - `CHECKSUMS.txt`：SHA256
+
+> `module-coloros17-ota/` 仅保留源码，不再构建或发布独立 OTA 模块 zip；旧的 `scripts/package-ota-module.*` 不属于发布流程。
 
 ## 6. 发布前自检清单
 
@@ -102,7 +100,7 @@ powershell -ExecutionPolicy Bypass -File scripts\package-ota-module.ps1
 - [ ] `./gradlew assembleRelease` 通过，APK 已签名（`apksigner verify`）
 - [ ] 模块 zip 结构正确：根目录就是 `module.prop`，没有多包一层文件夹
 - [ ] 模块 zip 里带 `apk/CirnoRecyclePlus.apk`
-- [ ] 独立 ColorOS OTA 模块 zip 结构正确，`uninstall.sh` 能恢复更新包
+- [ ] Release 附件只包含源码包、主模块 zip、独立 APK 与 `CHECKSUMS.txt`，不包含独立的 ColorOS OTA 模块 zip
 - [ ] `update.json` 的 `version` 与 APK `versionName` / 模块 `version` 一致，链接指向本次 Release
 - [ ] 真机测试：刷入 → 重启 → LSPosed 启用 → App 设置页能读写配置，深色模式 / 主题色 / 更新检查正常
 - [ ] 应用面板能列出含未运行的进程，白名单应用能手动冻结子进程

@@ -3,7 +3,7 @@
 > 一个跑在 **system_server** 里的 LSPosed 模块：在 Cirno（后台冻结）的基础上补上
 > **冻结后的内存回收**，再配一个能看状态、能逐应用调参的 App。
 >
-> 当前版本 **v2.1-beta（测试版）** · 支持 **Android 12 ~ 16** · 协议 **GPL-3.0** · 作者 **flyingr**
+> 当前版本 **v2.9-beta（本地 fork，已合并上游 v2.2）** · 支持 **Android 12 ~ 16** · 协议 **GPL-3.0** · 作者 **flyingr**
 > 基于 [Freezer-Team/Cirno](https://github.com/Freezer-Team/Cirno)（原 Nep-Timeline/Cirno）二次修改
 
 ---
@@ -100,10 +100,17 @@
   连硬保护名单也能单个放开，只影响冻结不影响回收；`android` 自身除外）；修复长时间卡屏 /
   整机假死（系统锁内做 cgroup 写入与 PackageManager 查询导致的 watchdog 死锁）；
   内置白名单对系统应用重新生效；各 OEM 桌面进硬保护名单。
+- **2.1（正式版）**：修复 binder freezer/wakelock 通知、冻结解冻竞态、推送广播校验、
+  内存压缩节流、配置热重载、崩溃清理空指针与 beta 更新比较；合并外部 v2.1.x 的强制保护
+  优先级、系统共享 UID 保护、硬保护名单与 millet 脚本修复；加入 TalkBack 无障碍、
+  可折叠设置与赞助支持。
+- **2.2（正式版）**：新增 SELinux 隐藏兼容（`module/sepolicy.rule`、开机 `ksud` 重放与
+  首页框架检测提示）、软件列表读取多级兜底与错误提示、软件列表内存占用显示（cgroup 优先，
+  VmRSS 兜底）。
 
 ## 安装
 
-1. 刷入 `Cirno-Recycle-Plus-v2.1-beta.zip`（Magisk / KernelSU / APatch 均可）。
+1. 刷入 `Cirno-Recycle-Plus 模块 zip`（Magisk / KernelSU / APatch 均可）。
    刷入时会**自动安装配套 APK**；recovery 刷入时，`service.sh` 会在开机后补装；
 2. 重启手机；
 3. 在 **LSPosed** 里启用模块，作用域选 **系统框架（system_server）**；

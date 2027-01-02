@@ -11,6 +11,7 @@ import androidx.compose.runtime.setValue
 import com.topjohnwu.superuser.Shell
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import nep.timeline.cirno.client.InjectionDiagnostics
 
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
@@ -349,9 +350,10 @@ private fun RekernelXStatusCard(runtime: RuntimeState?) {
 @Composable
 private fun FrameworkCheckCard(rootOk: Boolean, injected: Boolean) {
     var status by remember { mutableStateOf(FrameworkStatus()) }
+    var injectionDiag by remember { mutableStateOf(InjectionDiagnostics.Result()) }
     var refreshTick by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(rootOk, refreshTick) {
+    LaunchedEffect(rootOk, injected, refreshTick) {
         if (!rootOk) {
             status = FrameworkStatus(checked = true)
             return@LaunchedEffect
@@ -376,6 +378,15 @@ private fun FrameworkCheckCard(rootOk: Boolean, injected: Boolean) {
                     checked = true,
                 )
             }.getOrDefault(FrameworkStatus(checked = true))
+        }
+        injectionDiag = if (rootOk && !injected) {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    InjectionDiagnostics.detect(true)
+                }.getOrDefault(InjectionDiagnostics.Result())
+            }
+        } else {
+            InjectionDiagnostics.Result()
         }
     }
 
@@ -434,9 +445,13 @@ private fun FrameworkCheckCard(rootOk: Boolean, injected: Boolean) {
                     )
                 } else if (!injected && status.moduleEnabled && status.lsposedInstalled) {
                     Text(
-                        text = "已安装但还没生效：在 LSPosed 里启用模块后重启。",
+                        text = injectionDiag.hint
+                            ?: "已安装但还没生效：在 LSPosed 里启用模块后重启。若仍显示未注入，请关闭 root 管理器（APatch / KernelSU 等）里的「隐藏 SELinux 修改 / SELinux 隐藏」后再重启。",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = if (injectionDiag.hideSelinuxActive)
+                            MaterialTheme.colorScheme.error
+                        else
+                            MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }

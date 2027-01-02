@@ -17,6 +17,7 @@ import android.content.pm.PackageManager
 import android.os.Handler
 import android.os.Looper
 import android.text.format.Formatter
+import android.util.Log
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
@@ -106,6 +107,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import nep.timeline.cirno.CommonConstants
 import nep.timeline.cirno.client.AppIconCache
+import nep.timeline.cirno.client.AppListLoader
 import nep.timeline.cirno.client.AppPrefs
 import nep.timeline.cirno.client.RuntimeClient
 import nep.timeline.cirno.configs.ConfigManager
@@ -203,15 +205,17 @@ fun MainScreen() {
      * 图标和 label. 同一包在别的用户里可能是另一个版本 (较少见), 图标/名字一样, 配置按
      * 包名#userId 独立保存, 不影响功能.
      */
-    suspend fun getInstalledApps(context: Context, hasRoot: Boolean): List<AppEntry> {
+    suspend fun getInstalledApps(context: Context, hasRoot: Boolean): Triple<List<AppEntry>, String?, String?> {
         val pm = context.packageManager
         // 「显示系统软件」打开时列出全部已安装的包 (SystemUI / 设置 / 桌面 / 相册 / 超级小爱…),
         // 一个都不藏: 关键组件只是显示出来, 冻结仍然被硬保护名单挡住.
         // 关着的时候只列用户应用, Google 全家桶例外 (需要在面板里单独放行后才会冻结).
         val showSystemApps = AppPrefs.showSystemApps
         val showOtherUsers = AppPrefs.showOtherUsers
-        // 列表不需要每个应用的 meta-data；传 0 可以少解析一遍 manifest，启动更快.
-        val primary = pm.getInstalledApplications(0)
+        // 上游 v2.2 多级兜底: getInstalledApplications 异常/为空时退回
+        // getInstalledPackages、launcher 查询, 失败原因交给界面显示重试.
+        val primaryResult = nep.timeline.cirno.client.AppListLoader.load(context, showSystemApps)
+        val primary = primaryResult.apps
         fun visible(info: ApplicationInfo): Boolean =
             showSystemApps || CommonConstants.isGoogleFamily(info.packageName) || !PKGUtils.isSystemApp(info)
 
@@ -225,7 +229,7 @@ fun MainScreen() {
             if (seen.add(key)) result.add(AppEntry(info, userId))
         }
         if (!showOtherUsers || !hasRoot)
-            return result
+            return Triple(result, primaryResult.error, primaryResult.notice)
 
         // 其它用户: 先问系统有哪些用户 (pm list users), 再逐用户问包名.
         val usersOut = runCatching {
@@ -255,7 +259,7 @@ fun MainScreen() {
                 result.add(AppEntry(info, userId))
             }
         }
-        return result
+        return Triple(result, primaryResult.error, primaryResult.notice)
     }
 
     val rootOk = remember { mutableStateOf(false) }
@@ -272,9 +276,14 @@ fun MainScreen() {
     var runtime by remember { mutableStateOf<RuntimeState?>(null) }
     // 日志页是否打开: 首页「查看日志」按钮把 detail 置空并打开它.
     var showLogs by remember { mutableStateOf(false) }
+    // 是否至少完成过一次运行状态读取, 用来区分「还在首次读取」和「模块确实没注入」.
+    var runtimeChecked by remember { mutableStateOf(false) }
     var backProgress by remember { mutableFloatStateOf(0f) }
     // 应用列表是否正在读取: 用来区分「还在读」和「读完了但确实没有」, 后者要给重试入口.
     var appsLoading by remember { mutableStateOf(true) }
+    // 读取失败的简短原因; 以及「用了备用来源 / 被系统软件过滤」等提示.
+    var appsError by remember { mutableStateOf<String?>(null) }
+    var appsNotice by remember { mutableStateOf<String?>(null) }
 
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
@@ -286,38 +295,51 @@ fun MainScreen() {
      */
     suspend fun reloadPermissionsAndApps() {
         appsLoading = true
-        val hasRoot = withContext(Dispatchers.IO) {
-            runCatching { Shell.getShell().isRoot }.getOrDefault(false)
-        }
-        rootOk.value = hasRoot
-        if (hasRoot) {
-            configOk.value = withContext(Dispatchers.IO) {
-                runCatching {
-                    synchronized(nep.timeline.cirno.configs.ConfigWriter.LOCK) {
-                        ConfigManager.manager.readConfigSU()
-                    }
-                }.getOrDefault(false)
+        appsError = null
+        appsNotice = null
+        try {
+            val hasRoot = withContext(Dispatchers.IO) {
+                runCatching { Shell.getShell().isRoot }.getOrDefault(false)
             }
-        }
-        val loaded = withContext(Dispatchers.IO) {
-            val list = getInstalledApps(context, hasRoot)
-            val pm = context.packageManager
-            // label 按包名缓存 (同包不同用户一样); 键是 包名#userId 让查找不用关心用户.
-            val labels = HashMap<String, String>()
-            val byPkg = HashMap<String, String>()
-            for (entry in list) {
-                val pkg = entry.packageName
-                val label = byPkg.getOrPut(pkg) {
-                    runCatching { entry.appInfo.loadLabel(pm).toString() }.getOrDefault(pkg)
+            rootOk.value = hasRoot
+            if (hasRoot) {
+                configOk.value = withContext(Dispatchers.IO) {
+                    runCatching {
+                        synchronized(nep.timeline.cirno.configs.ConfigWriter.LOCK) {
+                            ConfigManager.manager.readConfigSU()
+                        }
+                    }.getOrDefault(false)
                 }
-                labels[pkg + "#" + entry.userId] = label
-                labels.putIfAbsent(pkg, label)
             }
-            list to labels
+            val loaded = withContext(Dispatchers.IO) {
+                val (list, error, notice) = getInstalledApps(context, hasRoot)
+                val pm = context.packageManager
+                // label 按包名缓存 (同包不同用户一样); 键是 包名#userId 让查找不用关心用户.
+                val labels = HashMap<String, String>()
+                val byPkg = HashMap<String, String>()
+                for (entry in list) {
+                    val pkg = entry.packageName
+                    val label = byPkg.getOrPut(pkg) {
+                        runCatching { entry.appInfo.loadLabel(pm).toString() }.getOrDefault(pkg)
+                    }
+                    labels[pkg + "#" + entry.userId] = label
+                    labels.putIfAbsent(pkg, label)
+                }
+                Triple(list, labels, error to notice)
+            }
+            apps.value = loaded.first
+            appLabels = loaded.second
+            appsError = loaded.third.first
+            appsNotice = loaded.third.second
+        } catch (t: Throwable) {
+            // 任何意外都不能让列表永远停在加载中: 记录原因并展示重试入口.
+            Log.e("CirnoAppList", "刷新软件列表失败", t)
+            apps.value = emptyList()
+            appLabels = emptyMap()
+            appsError = t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
+        } finally {
+            appsLoading = false
         }
-        apps.value = loaded.first
-        appLabels = loaded.second
-        appsLoading = false
     }
 
     // 首次加载; 以及在设置里切换「显示系统软件」后自动重读列表 (开关本身是 snapshot state).
@@ -328,7 +350,11 @@ fun MainScreen() {
     // 首页 / 底栏共用的运行时状态轮询. 打开详情页或长按面板时停掉，
     // 详情页自己有轮询，避免同时开多个 root shell.
     LaunchedEffect(rootOk.value, sheetApp, detail) {
-        if (!rootOk.value || sheetApp != null || detail != null)
+        if (!rootOk.value) {
+            runtimeChecked = true
+            return@LaunchedEffect
+        }
+        if (sheetApp != null || detail != null)
             return@LaunchedEffect
         val lifecycleOwner = context as? LifecycleOwner ?: return@LaunchedEffect
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
@@ -336,6 +362,7 @@ fun MainScreen() {
                 runtime = withContext(Dispatchers.IO) {
                     runCatching { RuntimeClient.loadState() }.getOrNull()
                 }
+                runtimeChecked = true
                 delay(2000)
             }
         }
@@ -401,6 +428,7 @@ fun MainScreen() {
                         }
                     },
                     runtime = runtime,
+                    runtimeChecked = runtimeChecked,
                     rootOk = rootOk.value,
                     configOk = configOk.value,
                     onOpenLogs = { detail = null; showLogs = true },
@@ -418,6 +446,8 @@ fun MainScreen() {
                     },
                     onLongPressApp = { sheetApp = it },
                     appsLoading = appsLoading,
+                    appsError = appsError,
+                    appsNotice = appsNotice,
                     onReloadApps = { scope.launch { reloadPermissionsAndApps() } },
                 )
             }
@@ -467,6 +497,7 @@ private fun MainTabs(
     tab: MainTab,
     onTabChange: (MainTab) -> Unit,
     runtime: RuntimeState?,
+    runtimeChecked: Boolean,
     rootOk: Boolean,
     configOk: Boolean,
     onOpenLogs: () -> Unit,
@@ -474,6 +505,8 @@ private fun MainTabs(
     onOpenApp: (AppEntry) -> Unit,
     onLongPressApp: (AppEntry) -> Unit,
     appsLoading: Boolean,
+    appsError: String?,
+    appsNotice: String?,
     onReloadApps: () -> Unit,
 ) {
     Scaffold(
@@ -528,7 +561,10 @@ private fun MainTabs(
                         appLabels = appLabels,
                         searchQuery = searchQuery,
                         runtime = runtime,
+                        runtimeChecked = runtimeChecked,
                         appsLoading = appsLoading,
+                        appsError = appsError,
+                        appsNotice = appsNotice,
                         rootOk = rootOk,
                         onReload = onReloadApps,
                         onOpenApp = onOpenApp,
@@ -667,7 +703,10 @@ private fun AppsTab(
     appLabels: Map<String, String>,
     searchQuery: String,
     runtime: RuntimeState?,
+    runtimeChecked: Boolean,
     appsLoading: Boolean,
+    appsError: String?,
+    appsNotice: String?,
     rootOk: Boolean,
     onReload: () -> Unit,
     onOpenApp: (AppEntry) -> Unit,
@@ -693,16 +732,21 @@ private fun AppsTab(
                 )
             } else {
                 Text(
-                    text = "没有读取到应用列表",
+                    text = if (appsError != null) "读取应用列表失败" else "没有读取到应用列表",
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = if (rootOk)
-                        "可能是应用的「包可见性」限制，点下面的按钮重新读取。"
-                    else
-                        "需要先授予 root 权限（KernelSU / Magisk / APatch），授权后点下面的按钮重新检测。",
+                    text = when {
+                        appsError != null ->
+                            "系统接口返回错误：$appsError\n可以点下面的按钮重试；若一直失败，请把这段错误发给开发者。"
+                        appsNotice != null -> appsNotice
+                        rootOk ->
+                            "可能是应用的「包可见性」限制，点下面的按钮重新读取。"
+                        else ->
+                            "需要先授予 root 权限（KernelSU / Magisk / APatch），授权后点下面的按钮重新检测。"
+                    },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
@@ -786,6 +830,26 @@ private fun AppsTab(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
             ) {
+                if (rootOk && runtimeChecked && runtime == null) {
+                    item(key = "runtime-hint") {
+                        Text(
+                            text = "system_server 尚未注入，暂时无法读取运行状态和内存占用。请到首页查看「框架检测」。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+                if (!appsNotice.isNullOrBlank()) {
+                    item(key = "apps-notice") {
+                        Text(
+                            text = appsNotice,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        )
+                    }
+                }
                 items(
                     items = sortedApps,
                     key = { entry -> entry.userId.toString() + "#" + entry.packageName }
@@ -839,7 +903,8 @@ private fun AppItem(
     val googleProtected = CommonConstants.isGoogleFamily(appInfo.packageName) &&
         !AppConfigs.getOptions(appInfo.packageName, userId).allowFreezeGoogle
 
-    // 内存: system_server 约 15 秒采样一次并量化到 1 MB; 0 表示读不到, 不显示.
+    // 内存: system_server 约 15 秒采样一次并量化到 1 MB.
+    // 每个应用后面都给出一个状态: 运行中显示实际占用, 未运行显示「未运行」, 读不到显示「未知」.
     val isSystemApp = PKGUtils.isSystemApp(appInfo)
     // 硬保护名单里的系统关键组件 (SystemUI / 设置 / 电话 / 内容提供者…): 默认不能冻结.
     val hardBlocked = SystemAppGuard.isHardBlocked(appInfo.packageName)
@@ -848,8 +913,15 @@ private fun AppItem(
     val neverFreezable = SystemAppGuard.isNeverFreezable(appInfo.packageName)
 
     val memoryBytes = appState?.memoryBytes ?: 0L
-    val memoryLabel = remember(memoryBytes) {
-        if (memoryBytes > 0) Formatter.formatShortFileSize(context, memoryBytes) else null
+    val memoryApprox = appState?.memoryApprox == true
+    val memoryLabel = remember(memoryBytes, memoryApprox, appState, runtimeAvailable) {
+        when {
+            memoryBytes > 0 ->
+                (if (memoryApprox) "≈ " else "") + Formatter.formatShortFileSize(context, memoryBytes)
+            appState != null -> "内存未知"
+            runtimeAvailable -> "未运行"
+            else -> null
+        }
     }
 
     // 按下时轻微缩小 + 涟漪: 列表项整块是一张 32dp 圆角的卡片.
@@ -921,7 +993,7 @@ private fun AppItem(
                     // 名字后追加内存占用; 长名字会先省略号截断, 内存数字始终可见.
                     memoryLabel?.let { label ->
                         Text(
-                            text = "· " + label,
+                            text = "· $label",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(start = 6.dp),
@@ -977,12 +1049,12 @@ private fun AppItem(
 /** 应用列表里的冻结状态徽章. */
 @Composable
 private fun AppStatusBadge(appState: AppRuntimeState?, runtimeAvailable: Boolean) {
-    if (!runtimeAvailable)
+    // 未运行时标题后面已经显示「未运行」, 这里不再重复一遍.
+    if (!runtimeAvailable || appState == null)
         return
 
     val scheme = MaterialTheme.colorScheme
     val (text, color) = when {
-        appState == null -> "未运行" to scheme.onSurfaceVariant
         appState.frozenProcesses > 0 && appState.frozenProcesses >= appState.liveProcesses ->
             "❄ 已冻结" to scheme.primary
 

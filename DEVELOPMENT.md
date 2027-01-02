@@ -2,7 +2,7 @@
 
 > 写给接手二次开发的人：项目怎么跑起来、代码怎么组织、改功能要动哪里、发布怎么走。
 >
-> 版本基准：**v2.0.2**（`versionCode=19`）· Android 12–16 · LSPosed（libxposed API 101）
+> 版本基准：**v2.9-beta（本地 fork，已合并上游 v2.2）**（`versionCode=28`）· Android 12–16 · LSPosed（libxposed API 101）
 > 上游：[Freezer-Team/Cirno](https://github.com/Freezer-Team/Cirno) · 协议：GPL-3.0
 >
 > 阅读顺序建议：第 1 章了解全貌 → 第 2–4 章能改 hook → 第 5–9 章能动冻结 / 配置 / 内存 →
@@ -108,13 +108,14 @@ module/
 ├── customize.sh         刷入时：检查环境、安装 APK、按需处理 millet
 ├── service.sh           开机后：补装 APK、修权限、跑 millet boot、打日志
 ├── post-fs-data.sh      开机早期：建配置目录 + SELinux 上下文、尽早处理 millet
+├── sepolicy.rule         最小 execmem 规则（system_server / zygote），兜底 root 管理器隐藏 SELinux 修改导致的策略丢失
 ├── uninstall.sh         卸载：恢复 millet、卸载 APK
 ├── action.sh            Magisk 模块页「操作」按钮
 └── millet_ctl.sh        小米 millet 兼容控制（状态机 + 属性备份 + 可选 overlay）
 ```
 
-`module-coloros17-ota/` 是独立可选的 ColorOS 17 更新禁用模块，**已冻结在 v1.4.1，不再更新**
-（除非用户明确要求）。
+`module-coloros17-ota/` 是 ColorOS 17 更新禁用模块的历史源码，**已冻结在 v1.4.1，不再更新或发布**；
+源码保留在仓库与源码归档中，但新版 Release 不再构建或上传该模块的独立 zip（除非用户明确要求）。
 
 ---
 
@@ -647,7 +648,7 @@ MainActivity
 .\gradlew.bat :app:assembleRelease
 # 输出 app/build/outputs/apk/release/app-release.apk
 
-# 一键：单测 → APK → 主模块 zip → ColorOS OTA 独立模块
+# 一键：单测 → APK → 主模块 zip（不含独立 ColorOS OTA 模块）
 powershell -ExecutionPolicy Bypass -File scripts\build-release.ps1
 
 # 只打包模块 zip（APK 已存在）
@@ -722,8 +723,9 @@ java -cp "<依赖classpath>;<javac输出>\debugUnitTest\classes;<debug kotlin-cl
 
 1. 提交改动到 `main`；
 2. 打 **annotated tag** `vX.Y.Z` 并 push —— `.github/workflows/release.yml` 会自动：
-   JDK 25 + SDK 36 构建 APK → 打包模块 zip → 打包 ColorOS OTA 模块 → 生成源码 zip →
-   生成 `CHECKSUMS.txt` → 创建 Release（含 `v*beta*` / `v*test*` 自动标 pre-release）；
+   JDK 25 + SDK 36 构建 APK → 打包主模块 zip → 生成源码 zip →
+  生成 `CHECKSUMS.txt` → 创建 Release（含 `v*beta*` / `v*test*` 自动标 pre-release）；
+  Release 只发布源码包、主模块 zip 和独立 APK（另附 `CHECKSUMS.txt`），不再发布独立 ColorOS OTA 模块；
 3. 等 CI 绿，核对 Release 资产与 `CHECKSUMS.txt`；
 4. Release 说明可以按 `CHANGELOG.md` 的对应小节补全。
 

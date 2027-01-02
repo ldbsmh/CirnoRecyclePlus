@@ -373,7 +373,9 @@ public final class RuntimeStateService {
         }
         // 内存: 15 秒限频 + 量化到 1 MB, 避免状态文件签名每 2 秒都变 (见 MEMORY_SAMPLE_INTERVAL_MS).
         // 注意这里在 live == 0 提前返回之后, 不会为「没在运行的应用」多做一次 IO.
-        app.memoryBytes = sampleMemoryBytes(appRecord);
+        MemorySample memory = sampleMemory(appRecord);
+        app.memoryBytes = memory.bytes;
+        app.memoryApprox = memory.approx;
         return app;
     }
 
@@ -421,7 +423,7 @@ public final class RuntimeStateService {
      *
      * @return 字节数; 0 表示未知 (读不到 / 内核没有开启 memory 控制器)
      */
-    private static long sampleMemoryBytes(AppRecord appRecord) {
+    private static MemorySample sampleMemory(AppRecord appRecord) {
         String key = appRecord.getPackageName() + "#" + appRecord.getUserId();
         long now = SystemClock.elapsedRealtime();
 
@@ -429,30 +431,81 @@ public final class RuntimeStateService {
         if (cached != null) {
             long age = now - cached.sampledAtMs;
             if (age >= 0L && age < MEMORY_SAMPLE_INTERVAL_MS)
-                return cached.bytes;
+                return cached;
         }
 
-        long bytes;
+        long bytes = -1L;
         try {
             bytes = CgroupMemory.getCurrentBytes(appRecord.getUid());
+            if (bytes <= 0L) {
+                // 兜底: 少数 ROM 的 uid_* 目录不在常见位置, 或 uid 层没有 memory.current.
+                // 从该应用存活进程的 /proc/<pid>/cgroup 找到它真正所在的 uid_* 目录再读一次.
+                for (ProcessRecord processRecord : appRecord.getProcessRecords()) {
+                    if (processRecord == null || processRecord.isDeathProcess())
+                        continue;
+                    String dir = CgroupMemory.resolveUidDirFromPid(processRecord.getPid());
+                    if (dir == null)
+                        continue;
+                    long resolved = CgroupMemory.getCurrentBytes(dir);
+                    if (resolved > 0L) {
+                        bytes = resolved;
+                        break;
+                    }
+                }
+            }
         } catch (Throwable throwable) {
             bytes = -1L;
             logMemorySampleFailedOnce("读取应用 cgroup 内存失败, 已跳过: " + throwable);
         }
 
-        if (bytes < 0L) {
-            logMemorySampleFailedOnce("读不到应用 cgroup 的 memory.current (内核可能没有开启 memory 控制器), "
-                    + "界面将不显示内存占用");
-            // 缓存一个「未知」值, 15 秒内不再重复读文件; 之后仍然会重试 (cgroup 目录可能晚出现).
-            MEMORY_SAMPLES.put(key, new MemorySample(now, 0L));
-            return 0L;
+        // 二级兜底: cgroup 没有 memory.current / 路径探测失败时, 用各存活进程的 VmRSS 之和.
+        // 这样至少能给出一个可用的近似占用, 而不是所有手机都只显示「内存未知」.
+        boolean approx = false;
+        if (bytes <= 0L) {
+            long rss = sampleRssBytes(appRecord);
+            if (rss > 0L) {
+                bytes = rss;
+                approx = true;
+            }
         }
 
-        // 向下取整到 1 MB: 512 KB 的应用显示 0 (未知), 这是刻意的取舍 —— 状态文件越小越省写入.
-        long quantized = (bytes / MEMORY_SAMPLE_QUANTUM_BYTES) * MEMORY_SAMPLE_QUANTUM_BYTES;
-        MEMORY_SAMPLES.put(key, new MemorySample(now, quantized));
+        if (bytes <= 0L) {
+            logMemorySampleFailedOnce("读不到应用内存 (cgroup memory.current 与 /proc VmRSS 都失败), "
+                    + "界面将显示「内存未知」");
+            // 缓存一个「未知」值, 15 秒内不再重复读文件; 之后仍然会重试 (cgroup 目录可能晚出现).
+            MemorySample unknown = new MemorySample(now, 0L, false);
+            MEMORY_SAMPLES.put(key, unknown);
+            return unknown;
+        }
+
+        // 向下取整到 1 MB, 但大于 0 的值至少保留 1 MB:
+        // 0 专门表示「未知」, 否则一个只占几百 KB 的运行中应用会被界面误判成未知.
+        long quantized = Math.max(
+                MEMORY_SAMPLE_QUANTUM_BYTES,
+                (bytes / MEMORY_SAMPLE_QUANTUM_BYTES) * MEMORY_SAMPLE_QUANTUM_BYTES
+        );
+        MemorySample sample = new MemorySample(now, quantized, approx);
+        MEMORY_SAMPLES.put(key, sample);
         purgeStaleMemorySamples(now);
-        return quantized;
+        return sample;
+    }
+
+    /**
+     * 备用内存采样: 累加应用所有存活进程的 VmRSS.
+     *
+     * <p>只在 cgroup memory.current 不可用时调用; VmRSS 不含页缓存, 多个进程共享的页会被重复计算,
+     * 所以界面会用「≈」标记这是近似值.
+     */
+    private static long sampleRssBytes(AppRecord appRecord) {
+        long total = 0L;
+        for (ProcessRecord processRecord : appRecord.getProcessRecords()) {
+            if (processRecord == null || processRecord.isDeathProcess())
+                continue;
+            long rss = ProcessStat.getRssBytes(processRecord.getPid());
+            if (rss > 0L)
+                total += rss;
+        }
+        return total;
     }
 
     /**
@@ -845,14 +898,16 @@ public final class RuntimeStateService {
         return null;
     }
 
-    /** 一次 cgroup 内存采样的结果: 采样时刻 (elapsedRealtime) 与量化后的字节数. */
+    /** 一次内存采样的结果: 采样时刻 (elapsedRealtime)、量化后的字节数与是否近似值. */
     private static final class MemorySample {
         private final long sampledAtMs;
         private final long bytes;
+        private final boolean approx;
 
-        private MemorySample(long sampledAtMs, long bytes) {
+        private MemorySample(long sampledAtMs, long bytes, boolean approx) {
             this.sampledAtMs = sampledAtMs;
             this.bytes = bytes;
+            this.approx = approx;
         }
     }
 }
